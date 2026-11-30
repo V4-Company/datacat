@@ -293,6 +293,67 @@ export async function touchHost(
        meta = case when excluded.meta = '{}'::jsonb then hosts.meta else hosts.meta || excluded.meta end`,
     [orgId, name, info.os ?? null, info.platform ?? null, info.agentVersion ?? null, info.tags ?? [], info.apps ?? [], info.meta ?? {}, now],
   );
+  if (info.tags?.length) rememberHostTags(orgId, name, info.tags);
+}
+
+const HOST_TAGS_TTL_MS = 60_000;
+const HOST_TAGS_MAX = 100_000;
+const hostTagsCache = new Map<string, { tags: string[]; at: number }>();
+
+/** Caches a host's tags (as stored in hosts.tags) for log enrichment. */
+export function rememberHostTags(orgId: number, host: string, tags: string[]) {
+  if (hostTagsCache.size >= HOST_TAGS_MAX) hostTagsCache.clear();
+  hostTagsCache.set(`${orgId}|${host}`, { tags, at: Date.now() });
+}
+
+async function hostTagsFor(orgId: number, hosts: Set<string>): Promise<Map<string, string[]>> {
+  const now = Date.now();
+  const out = new Map<string, string[]>();
+  const missing: string[] = [];
+  for (const h of hosts) {
+    const c = hostTagsCache.get(`${orgId}|${h}`);
+    if (c && now - c.at < HOST_TAGS_TTL_MS) out.set(h, c.tags);
+    else missing.push(h);
+  }
+  if (!missing.length) return out;
+  const found = new Map<string, string[]>();
+  try {
+    const r = await pool.query("select name, tags from hosts where org_id = $1 and name = any($2::text[])", [orgId, missing]);
+    for (const row of r.rows as { name: string; tags: string[] | null }[]) found.set(row.name, row.tags ?? []);
+  } catch (e) {
+    // Logs are stored without host tags rather than rejected; the misses are cached so an outage is not retried per batch.
+    logger.warn({ err: e }, "host tags lookup failed; logs stored without host tags");
+  }
+  for (const h of missing) {
+    const tags = found.get(h) ?? [];
+    rememberHostTags(orgId, h, tags);
+    out.set(h, tags);
+  }
+  return out;
+}
+
+const tagKey = (t: string) => {
+  const i = t.indexOf(":");
+  return i < 0 ? t : t.slice(0, i);
+};
+
+/**
+ * Adds the host tags the agent reported for each log's host (kube_cluster_name, env, ...), as Datadog does.
+ * A host tag is skipped when the log already has a tag with the same key, so log and container tags win.
+ */
+export async function addHostTags(orgId: number, logs: LogIn[]) {
+  const hosts = new Set<string>();
+  for (const l of logs) if (l.host) hosts.add(l.host);
+  if (!hosts.size) return;
+  const byHost = await hostTagsFor(orgId, hosts);
+  for (const l of logs) {
+    const hostTags = byHost.get(l.host);
+    if (!hostTags?.length) continue;
+    const tags = l.tags ?? [];
+    const keys = new Set(tags.map(tagKey));
+    const extra = hostTags.filter((t) => !keys.has(tagKey(t)));
+    if (extra.length) l.tags = [...tags, ...extra];
+  }
 }
 
 export interface LogIn {
@@ -324,6 +385,7 @@ let logSeq = 0;
 const nextLogId = () => Date.now() * 4096 + (logSeq = (logSeq + 1) % 4096);
 
 export async function writeLogs(orgId: number, logs: LogIn[]) {
+  await addHostTags(orgId, logs);
   // Sensitive data is masked before anything is stored (intake/redact.ts).
   for (const l of logs) {
     if (typeof l.message === "string") l.message = cut(stripAnsi(l.message), MAX_MESSAGE);
