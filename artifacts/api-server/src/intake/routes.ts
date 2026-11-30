@@ -293,15 +293,41 @@ function normStatus(s: any): string {
   return "info";
 }
 
+// Level words normStatus understands; anything else is not treated as a level.
+const LEVEL_WORDS = "trace|debug|info|notice|warn|warning|error|err|fatal|critical|crit|alert|emerg|emergency";
+const KLOG_LEVEL = /^([IWEF])\d{4} \d\d:\d\d:\d\d\.\d{1,9}\s/;
+const KLOG_STATUS: Record<string, string> = { I: "info", W: "warn", E: "error", F: "critical" };
+const AGENT_LEVEL = new RegExp(
+  String.raw`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?: ?[A-Z]{2,5}| ?[+-]\d\d:?\d\d)? \| [A-Z][A-Z0-9_-]{0,20} \| (${LEVEL_WORDS}) \|`,
+  "i",
+);
+const LEADING_TS = String.raw`(?:\d{4}[-/]\d\d[-/]\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d{1,9})?(?:Z|[+-]\d\d:?\d\d| ?UTC)?\s{1,8}(?:-\s{1,4})?)?`;
+const BRACKET_LEVEL = new RegExp(`^${LEADING_TS}\\[(${LEVEL_WORDS})\\]`, "i");
+const BARE_LEVEL = new RegExp(`^${LEADING_TS}(${LEVEL_WORDS.toUpperCase()})(?=[:\\s]|$)`);
+const LOGFMT_LEVEL = new RegExp(`(?:^|\\s)(?:level|lvl|severity)=("?)(${LEVEL_WORDS})\\1(?=\\s|$)`, "i");
+
+/**
+ * The level written in a plain-text log line (klog, Datadog agent, leading [LEVEL]/LEVEL forms, logfmt level=),
+ * or undefined. Only the first 200 characters are inspected and every pattern is anchored or bounded.
+ */
+export function levelFromMessage(message: string): string | undefined {
+  const head = message.slice(0, 200);
+  const klog = KLOG_LEVEL.exec(head);
+  if (klog) return KLOG_STATUS[klog[1]];
+  return AGENT_LEVEL.exec(head)?.[1] ?? BRACKET_LEVEL.exec(head)?.[1] ?? BARE_LEVEL.exec(head)?.[1] ?? LOGFMT_LEVEL.exec(head)?.[2];
+}
+
 export function toLog(e: any, defaults: { host?: string; service?: string; source?: string; tags?: string[] } = {}): LogIn {
   let attrs: Record<string, any> = {};
   let message = e.message ?? e.msg ?? "";
+  let structured = false;
   if (typeof message === "string" && message.trim().startsWith("{")) {
     try {
       const inner = JSON.parse(message);
       if (inner && typeof inner === "object") {
         attrs = { ...inner };
         message = inner.message ?? inner.msg ?? message;
+        structured = true;
       }
     } catch {}
   }
@@ -315,7 +341,11 @@ export function toLog(e: any, defaults: { host?: string; service?: string; sourc
       .filter(Boolean),
   ];
   const ts = Number(e.timestamp ?? attrs.timestamp ?? Date.parse(e.date ?? "")) || Date.now();
-  const status = normStatus(attrs.level ?? attrs.severity ?? (e.status && e.status !== "info" ? e.status : undefined) ?? e.level ?? e.status);
+  // The agent's status reflects the stream (stderr → error), so a level written in a plain-text line wins over it,
+  // as Datadog's status remapping does; structured level/severity fields still come first.
+  const hasLevelField = attrs.level != null || attrs.severity != null || e.level != null;
+  const textLevel = !hasLevelField && !structured && typeof message === "string" ? levelFromMessage(message) : undefined;
+  const status = normStatus(attrs.level ?? attrs.severity ?? textLevel ?? (e.status && e.status !== "info" ? e.status : undefined) ?? e.level ?? e.status);
   const traceId = attrs?.dd?.trace_id ?? attrs["dd.trace_id"] ?? null;
   return {
     ts: ts < 1e12 ? ts * 1000 : ts,
