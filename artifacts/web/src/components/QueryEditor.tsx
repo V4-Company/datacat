@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Code2, Trash2, Plus } from "lucide-react";
 import { api } from "@/lib/api";
-import { Button, Input, Select, badgeStyles, fieldStyles } from "@/components/ui";
+import { Button, Input, Select, badgeStyles, cardStyles, fieldStyles } from "@/components/ui";
 
 export interface QDef {
   name: string;
@@ -85,7 +85,7 @@ function TagPicker({ value, onChange, options, placeholder }: { value: string[];
         />
       </div>
       {open && filtered.length > 0 && (
-        <div className="absolute left-0 right-0 top-full mt-1 card shadow-lg max-h-56 overflow-auto z-50">
+        <div className={cardStyles({ className: "absolute left-0 right-0 top-full mt-1 rounded-md shadow-xl max-h-56 overflow-auto z-50" })}>
           {filtered.map((o) => (
             <button
               key={o}
@@ -140,7 +140,7 @@ function MetricPicker({ value, onChange }: { value: string; onChange: (v: string
         }}
       />
       {open && list.length > 0 && (
-        <div className="absolute left-0 right-0 top-full mt-1 card shadow-lg max-h-64 overflow-auto z-50">
+        <div className={cardStyles({ className: "absolute left-0 right-0 top-full mt-1 rounded-md shadow-xl max-h-64 overflow-auto z-50" })}>
           {list.map((m) => (
             <button
               key={m}

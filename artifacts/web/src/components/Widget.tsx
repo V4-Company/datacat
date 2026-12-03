@@ -234,7 +234,7 @@ function MonitorSummaryBody({ def }: { def: any }) {
     <div className="h-full flex flex-col gap-2">
       <div className="flex gap-2">
         {counts.map((c) => (
-          <div key={c.s} className="flex-1 card p-2 text-center">
+          <div key={c.s} className={cardStyles({ className: "flex-1 p-2 text-center" })}>
             <div className="text-xl font-semibold">{c.n}</div>
             <StatusBadge state={c.s} />
           </div>

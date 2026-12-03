@@ -127,7 +127,7 @@ export function MonitorList() {
       </div>
       <div className="flex flex-1 min-h-0 px-5 gap-4">
         {!hide && (
-          <aside className="w-60 shrink-0 card self-start overflow-auto max-h-full mb-4">
+          <aside className={cardStyles({ className: "w-60 shrink-0 self-start overflow-auto max-h-full mb-4" })}>
             <FacetGroup title="Status">
               <FacetRow
                 checked={triggered.every((s) => states.includes(s))}

@@ -385,7 +385,7 @@ export function ApmService() {
         </div>
         <div className={cardStyles()}>
           <div className="px-4 py-2 border-b border-line font-semibold flex">
-            Traces{res && <span className="ml-2 chip">{res}</span>}
+            Traces{res && <span className={badgeStyles({ className: "ml-2" })}>{res}</span>}
             <Link className="ml-auto text-xs font-normal text-primary" href={`/apm/traces?query=${encodeURIComponent(`service:${svc}`)}`}>
               Open in Trace Explorer →
             </Link>
@@ -661,7 +661,7 @@ export function TraceView() {
               </span>
             </div>
             {sel.error ? (
-              <div className="mt-3 card border-alert/30 bg-red-50 p-3 text-xs">
+              <div className={cardStyles({ className: "mt-3 border-alert/30 bg-red-50 p-3 text-xs" })}>
                 <div className="font-semibold text-alert">{sel.meta["error.type"] ?? sel.meta["error.kind"] ?? "Error"}</div>
                 <div>{sel.meta["error.message"] ?? sel.meta["error.msg"]}</div>
                 {sel.meta["error.stack"] && <pre className="mono text-[11px] mt-2 whitespace-pre-wrap">{sel.meta["error.stack"]}</pre>}

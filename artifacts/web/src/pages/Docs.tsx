@@ -4,7 +4,7 @@ import { Link, useParams } from "wouter";
 import { Copy, Check, BookOpen } from "lucide-react";
 import { api } from "@/lib/api";
 import { PageHeader } from "@/components/Layout";
-import { cardStyles, tableStyles } from "@/components/ui";
+import { cardStyles, labelStyles, tableStyles } from "@/components/ui";
 
 export const SECTIONS: { id: string; title: string; group: string }[] = [
   { id: "getting-started", title: "Getting started", group: "Start here" },
@@ -72,7 +72,7 @@ export function Docs() {
         <aside className="w-60 border-r border-line bg-panel overflow-auto py-4">
           {groups.map((g) => (
             <div key={g} className="mb-4">
-              <div className="px-4 label mb-1">{g}</div>
+              <div className={labelStyles({ className: "px-4 mb-1" })}>{g}</div>
               {SECTIONS.filter((s) => s.group === g).map((s) => (
                 <Link
                   key={s.id}

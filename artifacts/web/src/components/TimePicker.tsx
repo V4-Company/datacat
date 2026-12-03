@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Pause, Play, RefreshCw, ChevronDown } from "lucide-react";
 import { PRESETS, SHORT, useTime } from "@/lib/time";
-import { Button, badgeStyles } from "@/components/ui";
+import { Button, badgeStyles, cardStyles } from "@/components/ui";
 
 export function TimePicker() {
   const { range, setRange, live, setLive, refresh } = useTime();
@@ -24,7 +24,7 @@ export function TimePicker() {
         </Button>
       </div>
       {open && (
-        <div className="absolute right-0 top-9 w-56 card shadow-lg py-1 z-50">
+        <div className={cardStyles({ className: "absolute right-0 top-9 w-56 rounded-md shadow-xl py-1 z-50" })}>
           {PRESETS.map((p) => (
             <button
               key={p.label}
