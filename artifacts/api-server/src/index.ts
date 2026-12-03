@@ -7,6 +7,7 @@ import { ensureChSchema } from "./lib/ch";
 import { pool } from "@workspace/db";
 import { checkOidcSetup, generatedSetupToken } from "./routes/auth";
 import { flushSpanStats } from "./query/apmStats";
+import { applyServerTimeouts } from "./lib/serverTimeouts";
 
 const rawPort = process.env["PORT"] ?? "3000";
 const port = Number(rawPort);
@@ -33,6 +34,7 @@ const server = app.listen(port, (err) => {
     void buildBackgroundIndexes((msg, extra) => logger.info(extra ?? {}, msg));
   } else logger.info("background jobs disabled (DATACAT_BACKGROUND_JOBS=false)");
 });
+applyServerTimeouts(server);
 
 // On SIGTERM/SIGINT: stop accepting connections, let requests in progress finish (up to DATACAT_SHUTDOWN_SECONDS,
 // default 25), flush pending APM rollups, close the database pool, then exit.
