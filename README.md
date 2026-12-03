@@ -5,6 +5,8 @@ and alerts in one place. DataCat runs on your infrastructure, stores data in Pos
 ClickHouse, if you choose; see docs/SELF_HOSTING.md), and accepts OpenTelemetry and Datadog-compatible agent traffic.
 No hosted account or external service is required.
 
+Built using [Replit Missions](https://replit.com/blog/introducing-replit-missions).
+
 ## Features
 
 - Metrics explorer, formulas, dashboards and host maps
@@ -16,7 +18,7 @@ No hosted account or external service is required.
 - OpenTelemetry Collector-based host agent and Node.js/Python instrumentation libraries
 - One production process serving the API, web UI, installer and downloads
 
-![DataCat dashboard](docs/images/dashboard.jpg)
+![DataCat APM service page with request, error and latency charts](docs/images/apm-service.jpg)
 
 ## Quick start with Docker Compose
 
