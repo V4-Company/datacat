@@ -53,7 +53,7 @@ export function CopyButton({ text, label = "Copy", className = "text-ink-3 hover
 export function CodeBlock({ code, label = "Copy code" }: { code: string; label?: string }) {
   return (
     <div className="relative">
-      <pre className="mono text-xs bg-[#23222c] text-white rounded p-4 pr-10 overflow-auto whitespace-pre">{code}</pre>
+      <pre className="mono text-xs bg-brand-900 text-white rounded p-4 pr-10 overflow-auto whitespace-pre">{code}</pre>
       <CopyButton text={code} label={label} className="absolute top-2 right-2 text-white/60 hover:text-white" />
     </div>
   );

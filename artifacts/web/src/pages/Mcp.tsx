@@ -1,8 +1,9 @@
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import { Bot, KeyRound, Plus, Trash2, TriangleAlert } from "lucide-react";
+import { KeyRound, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { PageHeader } from "@/components/Layout";
 import { CodeBlock, CopyButton } from "@/components/CopyButton";
 import { fmtAgo } from "@/lib/format";
+import { Alert, Button, Input, cardStyles, labelStyles, sectionTitleStyles, tableStyles } from "@/components/ui";
 import {
   MCP_TOKEN_NAME_MAX,
   TOKEN_PLACEHOLDER,
@@ -28,7 +29,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="space-y-2">
-      <h2 id={id} className="section-title">
+      <h2 id={id} className={sectionTitleStyles()}>
         {title}
       </h2>
       {children}
@@ -37,11 +38,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 function ErrorNote({ children }: { children: ReactNode }) {
-  return (
-    <div role="alert" className="card bg-red-50 border-alert/30 text-alert p-2 text-xs">
-      {children}
-    </div>
-  );
+  return <Alert>{children}</Alert>;
 }
 
 /** The token is kept only in this page's state: it is never written to storage and is gone once the user leaves. */
@@ -52,7 +49,7 @@ export function McpSetup() {
   const server = info.data?.server_name ?? "datacat";
   return (
     <div>
-      <PageHeader title="Connect an AI assistant (MCP)" icon={Bot} />
+      <PageHeader title="Connect an AI assistant (MCP)" />
       <div className="p-6 max-w-4xl space-y-7">
         <div className="space-y-3">
           <p className="text-ink-2">
@@ -60,8 +57,8 @@ export function McpSetup() {
             traces, metrics, logs, monitors and dashboards. It is read-only: the assistant can look things up but never changes anything. It signs in with a
             personal token tied to your account, so it sees what you see, and the token is revoked automatically if you leave the organization.
           </p>
-          <div className="card bg-panel p-3">
-            <div className="label mb-1">MCP endpoint</div>
+          <div className={cardStyles({ className: "bg-panel p-3" })}>
+            <div className={labelStyles({ className: "mb-1" })}>MCP endpoint</div>
             <div className="flex items-center gap-2">
               <span className="mono text-xs break-all" data-testid="mcp-endpoint">
                 {endpoint}
@@ -75,7 +72,7 @@ export function McpSetup() {
         <CreateToken created={created} onCreated={setCreated} />
         <InstallSnippets endpoint={endpoint} server={server} token={created?.token ?? TOKEN_PLACEHOLDER} />
         <Section title="Things to ask">
-          <ul className="card divide-y divide-line">
+          <ul className={cardStyles({ className: "divide-y divide-line" })}>
             {EXAMPLE_PROMPTS.map((p) => (
               <li key={p} className="flex items-center gap-3 px-4 py-2">
                 <span className="flex-1">{p}</span>
@@ -90,7 +87,7 @@ export function McpSetup() {
           ) : info.isError ? (
             <p className="text-ink-3 text-xs">Tools are unavailable until the server details load.</p>
           ) : (
-            <ul className="card divide-y divide-line" data-testid="mcp-tools">
+            <ul className={cardStyles({ className: "divide-y divide-line" })} data-testid="mcp-tools">
               {(info.data?.tools ?? []).map((t) => (
                 <li key={t.name} className="px-4 py-2">
                   <div className="mono text-xs font-semibold">{t.name}</div>
@@ -120,12 +117,12 @@ function CreateToken({ created, onCreated }: { created: CreatedMcpToken | null; 
       <p className="text-xs text-ink-2">Create one token per assistant or machine, so you can revoke it on its own later.</p>
       <form className="flex flex-wrap items-end gap-2" onSubmit={submit}>
         <div>
-          <label htmlFor={inputId} className="label block mb-1">
+          <label htmlFor={inputId} className={labelStyles({ className: "block mb-1" })}>
             Token name
           </label>
-          <input
+          <Input
             id={inputId}
-            className="input w-72"
+            className="w-72"
             value={name}
             maxLength={MCP_TOKEN_NAME_MAX}
             onChange={(e) => setName(e.target.value)}
@@ -133,25 +130,23 @@ function CreateToken({ created, onCreated }: { created: CreatedMcpToken | null; 
             data-testid="mcp-token-name"
           />
         </div>
-        <button className="btn-primary" disabled={create.isPending} data-testid="mcp-create-token">
+        <Button variant="primary" disabled={create.isPending} data-testid="mcp-create-token">
           <Plus size={14} /> {create.isPending ? "Creating…" : "Create token"}
-        </button>
+        </Button>
       </form>
       {create.isError && <ErrorNote>{errMsg(create.error)}</ErrorNote>}
       {created && (
-        <div className="card border-warn/60 bg-[#fff8e6] p-3 space-y-2" role="status" data-testid="mcp-new-token">
+        <div className={cardStyles({ className: "border-warn/60 bg-[#fff8e6] p-3 space-y-2" })} role="status" data-testid="mcp-new-token">
           <div className="flex items-center gap-2 font-semibold">
             <TriangleAlert size={15} className="text-warn" aria-hidden="true" />
             Copy this token now. It won't be shown again.
           </div>
-          <div className="flex items-center gap-2 bg-white border border-line rounded-[3px] px-2.5 py-1.5">
+          <div className="flex items-center gap-2 bg-white border border-line rounded-md px-2.5 py-1.5">
             <KeyRound size={14} className="text-ink-3 shrink-0" aria-hidden="true" />
             <span className="mono text-xs break-all flex-1">{created.token}</span>
             <CopyButton text={created.token} label="Copy token" />
           </div>
-          <p className="text-xs text-ink-2">
-            "{created.name}" is filled into the commands below. If you lose it, revoke it and create a new one.
-          </p>
+          <p className="text-xs text-ink-2">"{created.name}" is filled into the commands below. If you lose it, revoke it and create a new one.</p>
         </div>
       )}
     </Section>
@@ -200,7 +195,7 @@ function InstallSnippets({ endpoint, server, token }: { endpoint: string; server
             aria-controls={`${baseId}-panel-${k}`}
             tabIndex={tab === k ? 0 : -1}
             onClick={() => setTab(k)}
-            className={`px-3 h-8 rounded text-[13px] ${tab === k ? "bg-primary text-white" : "bg-panel hover:bg-[#eef2fc]"}`}
+            className={`px-3 h-8 rounded text-[13px] ${tab === k ? "bg-primary text-white" : "bg-panel hover:bg-brand-100"}`}
           >
             {l}
           </button>
@@ -254,11 +249,11 @@ function TokenList({ onRevoked }: { onRevoked: (id: number) => void }) {
       ) : tokens.isLoading ? (
         <p className="text-ink-3 text-xs">Loading tokens…</p>
       ) : list.length === 0 ? (
-        <div className="card px-4 py-4 text-ink-3 text-xs" data-testid="mcp-tokens-empty">
+        <div className={cardStyles({ className: "px-4 py-4 text-ink-3 text-xs" })} data-testid="mcp-tokens-empty">
           You have no MCP tokens yet. Create one above to connect an assistant.
         </div>
       ) : (
-        <table className="tbl card" data-testid="mcp-tokens">
+        <table className={tableStyles({ className: "bg-white border border-line rounded-lg" })} data-testid="mcp-tokens">
           <thead>
             <tr>
               <th>Name</th>
@@ -285,7 +280,8 @@ function TokenList({ onRevoked }: { onRevoked: (id: number) => void }) {
                     title="Revoke"
                     disabled={revoke.isPending && revoke.variables === t.id}
                     onClick={() =>
-                      confirm(`Revoke "${t.name}"? Assistants using it will lose access to DataCat.`) && revoke.mutate(t.id, { onSuccess: () => onRevoked(t.id) })
+                      confirm(`Revoke "${t.name}"? Assistants using it will lose access to DataCat.`) &&
+                      revoke.mutate(t.id, { onSuccess: () => onRevoked(t.id) })
                     }
                   >
                     <Trash2 size={14} />
