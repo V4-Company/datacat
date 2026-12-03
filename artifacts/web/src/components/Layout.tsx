@@ -18,6 +18,7 @@ import {
   CircleHelp,
   PlugZap,
   Bot,
+  Globe,
 } from "lucide-react";
 import { useAuthUser } from "@/lib/auth";
 import { api } from "@/lib/api";
@@ -45,6 +46,16 @@ const NAV_GROUPS: NavItem[][] = [
         { label: "Manage Monitors", href: "/monitors/manage" },
         { label: "New Monitor", href: "/monitors/create" },
         { label: "Triggered Monitors", href: "/monitors/manage?status=Alert" },
+      ],
+    },
+    {
+      label: "Synthetics",
+      icon: Globe,
+      href: "/synthetics/tests",
+      match: ["/synthetics"],
+      children: [
+        { label: "Tests", href: "/synthetics/tests" },
+        { label: "New Test", href: "/synthetics/tests/create" },
       ],
     },
   ],

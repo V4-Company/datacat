@@ -651,6 +651,62 @@ const listMonitors = defineTool({
   },
 });
 
+const DAY_MS = 86_400_000;
+
+const listSynthetics = defineTool({
+  name: "list_synthetics",
+  title: "List synthetic tests",
+  description:
+    "Synthetic API tests (HTTP and SSL checks run by DataCat): target, status, monitor state, last result (passed, duration, " +
+    "error, certificate days left) and uptime % over a time range (default the last 24 h). Optionally filtered by status or name.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: ["live", "paused"], description: "Only tests with this status." },
+      search: { type: "string", maxLength: 200, description: "Text the test name contains (case-insensitive)." },
+      from: { ...FROM, description: "Start of the uptime range (same formats as other tools). Default now-24h." },
+      to: TO,
+    },
+    additionalProperties: false,
+  },
+  run: async (args, api) => {
+    const r = rangeOf({ from: args.from, to: args.to }, 86400);
+    const needle = (args.search ?? "").toLowerCase();
+    const tests = arr(obj(await api("/v1/synthetics/tests", { query: r })).tests)
+      .map(obj)
+      .filter((t) => (!args.status || t.status === args.status) && str(t.name).toLowerCase().includes(needle));
+    return json({
+      ...rangeOut(r),
+      tests_total: tests.length,
+      tests: tests.slice(0, 200).map((t) => {
+        const request = obj(obj(t.config).request);
+        const last = t.last_result ? obj(t.last_result) : null;
+        const uptime = obj(t.uptime);
+        const certAt = last ? num(last.cert_expires_at) : 0;
+        return {
+          public_id: t.public_id,
+          name: t.name,
+          subtype: t.subtype,
+          target: t.subtype === "ssl" ? `${str(request.host)}:${str(request.port)}` : `${str(request.method)} ${str(request.url)}`,
+          status: t.status,
+          every_s: num(obj(t.options).tick_every),
+          monitor_state: t.overall_state ?? null,
+          last_result: last && {
+            at: iso(last.check_time),
+            passed: last.passed,
+            duration_ms: last.duration_ms,
+            status_code: last.status_code ?? undefined,
+            error: last.error ? clip(str(last.error), 500) : undefined,
+            cert_days_left: certAt ? Math.floor((certAt - Date.now()) / DAY_MS) : undefined,
+          },
+          uptime_pct: uptime.pct ?? null,
+          checks: num(uptime.checks),
+        };
+      }),
+    });
+  },
+});
+
 const listDashboards = defineTool({
   name: "list_dashboards",
   title: "List dashboards",
@@ -741,6 +797,7 @@ export const TOOLS: Tool[] = [
   searchLogs,
   aggregateLogs,
   listMonitors,
+  listSynthetics,
   listDashboards,
   getDashboard,
 ];

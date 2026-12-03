@@ -7,12 +7,13 @@ import { compileSearch, spanResolver, SqlBuilder } from "../query/search";
 import { useClickHouse } from "../lib/storage";
 import { chQuery } from "../lib/ch";
 import { logWhereCh, spanWhereCh } from "../query/searchCh";
+import { pruneSyntheticResults, syntheticMonitorValues } from "../lib/syntheticsStore";
 
 type State = "OK" | "Warn" | "Alert" | "No Data";
 const RANK: Record<State, number> = { OK: 0, "No Data": 1, Warn: 2, Alert: 3 };
 
 interface Parsed {
-  kind: "metric" | "log" | "trace";
+  kind: "metric" | "log" | "trace" | "synthetics";
   timeAgg: string;
   window: number; // seconds
   expr: string;
@@ -20,6 +21,8 @@ interface Parsed {
   threshold: number;
   logQuery?: string;
   groupBy?: string[];
+  /** Public id of the synthetic test of a synthetics monitor. */
+  testId?: string;
 }
 
 function windowSecs(s: string): number {
@@ -33,6 +36,12 @@ export function parseMonitorQuery(type: string, query: string): Parsed {
   const cmp = /\s*(>=|<=|>|<|==)\s*(-?[\d.]+)\s*$/.exec(q);
   if (!cmp) throw new Error("Monitor query must end with a comparison, e.g. '> 90'");
   const body = q.slice(0, cmp.index);
+  if (type === "synthetics alert" || body.startsWith("synthetics(")) {
+    const sm = /^synthetics\("([a-z0-9]{3}-[a-z0-9]{3}-[a-z0-9]{3})"\)$/.exec(body.trim());
+    if (!sm) throw new Error('Synthetics monitor query must look like synthetics("abc-def-ghi") > 0');
+    // the window is unused: the test's own interval decides when its data is missing (lib/syntheticsAssert.ts)
+    return { kind: "synthetics", timeAgg: "last", window: 0, expr: "", op: cmp[1], threshold: Number(cmp[2]), testId: sm[1] };
+  }
   if (type === "log alert" || body.startsWith("logs(")) {
     const lm = /^logs\("((?:[^"\\]|\\.)*)"\)(.*)$/.exec(body);
     if (!lm) throw new Error('Log monitor query must look like logs("query").index("*").rollup("count").last("5m") > 10');
@@ -126,7 +135,7 @@ function stateFor(v: number | null, op: string, opts: any, threshold: number, pr
 // For log and trace monitors, an empty window is a count of 0, or missing data when the monitor has notify_no_data set
 // (the same on both storage backends). Grouped monitors report each group that matched; groups that stop matching are
 // handled by the caller as disappeared groups.
-type GroupValue = { value: number | null; tags: string[]; lastMs?: number };
+type GroupValue = { value: number | null; tags: string[]; lastMs?: number; vars?: Record<string, string> };
 // Group-by fields that are real columns of each data set; anything else is an attribute (logs) or a meta key (spans).
 const LOG_GROUP_COLS = ["service", "host", "status", "source"];
 const SPAN_GROUP_COLS = ["service", "host", "env", "resource", "name", "type"];
@@ -135,6 +144,7 @@ async function evaluateValues(orgId: number, p: Parsed, noData = false, delaySec
   // evaluation_delay moves the whole window back, so late telemetry is complete before it is judged
   const now = Math.floor(Date.now() / 1000) - delaySec;
   const out = new Map<string, GroupValue>();
+  if (p.kind === "synthetics") return syntheticMonitorValues(orgId, p.testId ?? "");
   if (p.kind === "metric") {
     const set = await evalMetricExpression(orgId, p.expr, now - p.window, now);
     for (const s of set) {
@@ -212,7 +222,17 @@ async function evaluateValues(orgId: number, p: Parsed, noData = false, delaySec
 
 export function render(
   template: string,
-  ctx: { state: State; prev: State; value: number | null; threshold: number; warn?: number; tags: string[]; name: string; id: number },
+  ctx: {
+    state: State;
+    prev: State;
+    value: number | null;
+    threshold: number;
+    warn?: number;
+    tags: string[];
+    name: string;
+    id: number;
+    vars?: Record<string, string>;
+  },
   sectionsOnly = false,
 ) {
   const isAlert = ctx.state === "Alert",
@@ -226,21 +246,48 @@ export function render(
     is_no_data: isNoData,
     is_alert_recovery: isRecovery && ctx.prev === "Alert",
     is_warning_recovery: isRecovery && ctx.prev === "Warn",
+    // a renotification repeats the state (from == to); is_alert / is_warning stay true, as in Datadog
+    is_renotify: ctx.prev === ctx.state && (isAlert || isWarn),
   };
-  let s = template.replace(/\{\{([#^])(\w+)\}\}([\s\S]*?)\{\{\/\2\}\}/g, (_m, kind, flag, inner) => ((kind === "#") === !!flags[flag] ? inner : ""));
-  if (sectionsOnly) return s;
   const tagVals: Record<string, string> = {};
   for (const t of ctx.tags) {
     const i = t.indexOf(":");
     if (i > 0) tagVals[t.slice(0, i)] = t.slice(i + 1);
   }
-  s = s.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m, k: string) => {
+  const lookup = (k: string): string | undefined => {
     if (k === "value") return ctx.value === null ? "N/A" : String(Math.round(ctx.value * 1000) / 1000);
     if (k === "threshold") return String(ctx.threshold);
     if (k === "warn_threshold") return String(ctx.warn ?? "");
+    if (ctx.vars?.[k] !== undefined) return ctx.vars[k];
     if (k.endsWith(".name") && tagVals[k.slice(0, -5)] !== undefined) return tagVals[k.slice(0, -5)];
-    if (tagVals[k] !== undefined) return tagVals[k];
-    return "";
+    return tagVals[k];
+  };
+  // {{#is_match "host.name" "web" "api"}}: the variable contains any of the values (is_exact_match: equals one), as in
+  // Datadog; ^ negates. Other helpers with arguments keep their content.
+  const helperSection = (kind: string, name: string, args: string, inner: string) => {
+    if (name !== "is_match" && name !== "is_exact_match") return inner;
+    const [variable = "", ...values] = [...args.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+    const actual = lookup(variable);
+    const hit = actual !== undefined && values.some((v) => (name === "is_match" ? actual.includes(v) : actual === v));
+    return (kind === "#") === hit ? inner : "";
+  };
+  // sections can nest ({{#is_alert}}…{{^is_renotify}}…{{/is_renotify}}…{{/is_alert}}): repeat until none is left
+  // (a flag with a trailing space, {{#is_alert }}, is not a section, as before)
+  const section = /\{\{([#^])(\w+)((?:\s+"[^"]*")+\s*)?\}\}([\s\S]*?)\{\{\/\2\}\}/g;
+  let s = template;
+  for (let depth = 0; depth < 10 && section.test(s); depth++) {
+    section.lastIndex = 0;
+    s = s.replace(section, (_m, kind: string, name: string, args: string | undefined, inner: string) =>
+      args ? helperSection(kind, name, args, inner) : (kind === "#") === !!flags[name] ? inner : "",
+    );
+  }
+  if (sectionsOnly) return s;
+  // {{var}} and {{{var}}} (no escaping either way); helpers DataCat does not implement ({{local_time …}}, {{eval …}})
+  // render as nothing. One pass, so inserted values are never read as templates.
+  s = s.replace(/\{\{\{?([^{}]*)\}?\}\}/g, (_m, inner: string) => {
+    const k = inner.trim();
+    if (!/^[\w.]+$/.test(k)) return "";
+    return lookup(k) ?? "";
   });
   return s;
 }
@@ -430,13 +477,18 @@ async function evaluateMonitorNow(id: number) {
   let lastTriggered = mon.last_triggered_at;
   // renotify while still alerting
   const renotify = Number(mon.options?.renotify_interval ?? 0);
+  // renotify_occurrences (0 or unset: no limit) caps the renotifications of one alert, as in Datadog
+  const maxRenotify = Number(mon.options?.renotify_occurrences ?? 0);
   for (const [key, s] of Object.entries(next)) {
     if (renotify > 0 && (s.state === "Alert" || s.state === "Warn") && prevStates[key]?.state === s.state) {
       const lastN = (prevStates[key] as any).notified ?? prevStates[key].since;
-      if (now - lastN >= renotify * 60_000) {
+      const sent = Number((prevStates[key] as any).renotified ?? 0);
+      const due = now - lastN >= renotify * 60_000 && (maxRenotify <= 0 || sent < maxRenotify);
+      if (due) {
         transitions.push({ key, from: s.state, to: s.state, value: s.value, tags: s.tags });
         (s as any).notified = now;
       } else (s as any).notified = lastN;
+      (s as any).renotified = due ? sent + 1 : sent;
     }
   }
   for (const t of transitions) if (t.to === "Alert" || t.to === "Warn") lastTriggered = now;
@@ -458,8 +510,11 @@ async function evaluateMonitorNow(id: number) {
       tags: t.tags,
       name: mon.name,
       id: mon.id,
+      vars: values.get(t.key)?.vars,
     };
-    const title = `[${label}${t.tags.length ? " on " + t.tags.join(",") : ""}] ${render(mon.name, ctx)}`;
+    // a synthetics monitor has one group; its tags are the test's, too many for a title
+    const titleTags = parsed.kind === "synthetics" ? [] : t.tags;
+    const title = `[${label}${titleTags.length ? " on " + titleTags.join(",") : ""}] ${render(mon.name, ctx)}`;
     const text = render(mon.message ?? "", ctx);
     const handles = messageHandles(render(mon.message ?? "", ctx, true));
     await pool.query(
@@ -539,6 +594,8 @@ export function startMonitorLoop() {
 export function startRetentionLoop() {
   const days = Number(process.env.DATACAT_RETENTION_DAYS ?? process.env.RETENTION_DAYS ?? 15);
   if (!Number.isFinite(days) || days <= 0) throw new Error("DATACAT_RETENTION_DAYS must be a positive number");
+  // Synthetic test results always live in PostgreSQL (they are not telemetry), so they are pruned with either storage.
+  setInterval(() => void pruneSyntheticResults(Date.now() - days * 86400_000), 3600_000);
   // ClickHouse enforces retention itself with table TTLs (lib/ch.ts), dropping whole expired partitions.
   if (useClickHouse) return;
   const run = async () => {

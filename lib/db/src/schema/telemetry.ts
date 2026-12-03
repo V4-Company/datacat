@@ -1,4 +1,19 @@
-import { pgTable, serial, text, timestamp, integer, bigint, doublePrecision, jsonb, index, uniqueIndex, bigserial, varchar } from "drizzle-orm/pg-core";
+import {
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  integer,
+  bigint,
+  doublePrecision,
+  jsonb,
+  index,
+  uniqueIndex,
+  bigserial,
+  varchar,
+  boolean,
+  real,
+} from "drizzle-orm/pg-core";
 
 export const metricSeriesTable = pgTable(
   "metric_series",
@@ -154,3 +169,53 @@ export const notificationsTable = pgTable("notification_log", {
   attempts: integer("attempts").notNull().default(1),
   nextAttemptAt: bigint("next_attempt_at", { mode: "number" }),
 });
+
+// Synthetic API tests (HTTP and SSL) and their results. App data: always PostgreSQL, whatever DATACAT_STORAGE is.
+export const syntheticTestsTable = pgTable(
+  "synthetic_tests",
+  {
+    id: serial("id").primaryKey(),
+    publicId: text("public_id").notNull().unique(),
+    orgId: integer("org_id").notNull(),
+    name: text("name").notNull(),
+    type: text("type").notNull().default("api"),
+    subtype: text("subtype").notNull(), // http | ssl
+    config: jsonb("config").notNull(), // { request, assertions }
+    options: jsonb("options").notNull().default({}),
+    locations: text("locations").array().notNull().default([]),
+    status: text("status").notNull().default("live"), // live | paused
+    message: text("message").notNull().default(""),
+    tags: text("tags").array().notNull().default([]),
+    monitorId: integer("monitor_id"),
+    creatorId: varchar("creator_id"),
+    creatorName: text("creator_name"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    modifiedAt: timestamp("modified_at", { withTimezone: true }).notNull().defaultNow(),
+    nextRunAt: bigint("next_run_at", { mode: "number" }).notNull().default(0), // unix ms
+    lastRunAt: bigint("last_run_at", { mode: "number" }), // unix ms
+    runningUntil: bigint("running_until", { mode: "number" }), // unix ms; set while a run is in progress (lease or trigger)
+    resumedAt: bigint("resumed_at", { mode: "number" }), // unix ms; failures before it do not count towards an alert
+  },
+  (t) => [index("synthetic_tests_org").on(t.orgId), index("synthetic_tests_due").on(t.status, t.nextRunAt)],
+);
+
+export const syntheticResultsTable = pgTable(
+  "synthetic_results",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    orgId: integer("org_id").notNull(),
+    testId: integer("test_id").notNull(),
+    ts: bigint("ts", { mode: "number" }).notNull(), // unix ms, check time
+    finishedAt: bigint("finished_at", { mode: "number" }), // unix ms
+    source: text("source").notNull().default("scheduled"), // scheduled | manual (triggered; ignored by the monitor)
+    passed: boolean("passed").notNull(),
+    durationMs: real("duration_ms"),
+    statusCode: integer("status_code"),
+    error: text("error"),
+    failureCode: text("failure_code"),
+    certExpiresAt: bigint("cert_expires_at", { mode: "number" }), // unix ms
+    assertions: jsonb("assertions").notNull().default([]),
+    attempts: integer("attempts").notNull().default(1),
+  },
+  (t) => [index("synthetic_results_test_ts").on(t.testId, t.ts.desc()), index("synthetic_results_ts").on(t.ts)],
+);

@@ -1,6 +1,7 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { startMonitorLoop, startRetentionLoop } from "./jobs/monitors";
+import { startSyntheticsLoop } from "./jobs/synthetics";
 import { migrateDatabase, buildBackgroundIndexes } from "./lib/migrate";
 import { storage, useClickHouse } from "./lib/storage";
 import { ensureChSchema } from "./lib/ch";
@@ -30,6 +31,7 @@ const server = app.listen(port, (err) => {
   // are evaluated (and notifications sent) by exactly one process.
   if (String(process.env.DATACAT_BACKGROUND_JOBS ?? "true").toLowerCase() !== "false") {
     startMonitorLoop();
+    startSyntheticsLoop();
     startRetentionLoop();
     void buildBackgroundIndexes((msg, extra) => logger.info(extra ?? {}, msg));
   } else logger.info("background jobs disabled (DATACAT_BACKGROUND_JOBS=false)");
