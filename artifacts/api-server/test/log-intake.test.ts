@@ -80,6 +80,41 @@ test("pino numeric levels are unchanged", () => {
   assert.equal(pino(60), "critical");
 });
 
+const forwarderLog = (logGroup: unknown, ddsource = "cloudwatch") => ({
+  message: "LOG: statement: select 1",
+  ddsource,
+  service: "v4mos-redshift",
+  aws: { awslogs: { logGroup, logStream: "v4-marketing-prd", owner: "560615486358" } },
+});
+
+test("Redshift log groups sent as cloudwatch by the forwarder get source redshift", () => {
+  assert.equal(toLog(forwarderLog("/aws/redshift/cluster/v4-marketing-prd/useractivitylog")).source, "redshift");
+  assert.equal(toLog(forwarderLog("/aws/redshift/cluster/x/connectionlog")).source, "redshift");
+});
+
+test("other log groups, other sources and odd log group values keep the resolved source", () => {
+  assert.equal(toLog(forwarderLog("/aws/lambda/my-fn")).source, "cloudwatch");
+  assert.equal(toLog(forwarderLog("/ecs/redshift-loader")).source, "cloudwatch");
+  assert.equal(toLog(forwarderLog("/aws/redshift/cluster/x/useractivitylog", "rds")).source, "rds");
+  assert.equal(toLog(forwarderLog(42)).source, "cloudwatch");
+  assert.equal(toLog({ message: "plain", ddsource: "cloudwatch" }).source, "cloudwatch");
+  assert.equal(toLog({ message: "plain", ddsource: "cloudwatch", aws: "/aws/redshift/" }).source, "cloudwatch");
+});
+
+test("JSON logs: the service written in the log wins over the agent's service", () => {
+  const l = toLog({ message: JSON.stringify({ service: "rabbitmq-producer", msg: "published" }), service: "midaz-ledger", ddtags: "service:midaz-ledger" });
+  assert.equal(l.service, "rabbitmq-producer");
+  assert.equal(toLog({ message: JSON.stringify({ service: "worker", msg: "x" }) }, { service: "from-query" }).service, "worker");
+});
+
+test("the agent's service stays when the log is not JSON or its service is not a non-empty string", () => {
+  assert.equal(toLog({ message: "service=rabbitmq-producer plain text", service: "midaz-ledger" }).service, "midaz-ledger");
+  assert.equal(toLog({ message: JSON.stringify({ msg: "no service" }), service: "midaz-ledger" }).service, "midaz-ledger");
+  assert.equal(toLog({ message: JSON.stringify({ service: "", msg: "x" }), service: "midaz-ledger" }).service, "midaz-ledger");
+  assert.equal(toLog({ message: JSON.stringify({ service: { name: "x" }, msg: "x" }), service: "midaz-ledger" }).service, "midaz-ledger");
+  assert.equal(toLog({ message: JSON.stringify({ service: 7, msg: "x" }), service: "midaz-ledger" }).service, "midaz-ledger");
+});
+
 const log = (host: string, tags: string[]): LogIn => ({ ts: 1, status: "info", service: "s", host, source: "", message: "m", tags, attributes: {} });
 
 test("host tags are added to logs without overriding the log's own tag keys", async () => {

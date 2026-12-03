@@ -317,6 +317,15 @@ export function levelFromMessage(message: string): string | undefined {
   return AGENT_LEVEL.exec(head)?.[1] ?? BRACKET_LEVEL.exec(head)?.[1] ?? BARE_LEVEL.exec(head)?.[1] ?? LOGFMT_LEVEL.exec(head)?.[2];
 }
 
+/**
+ * The Datadog Forwarder sends Redshift log groups as source "cloudwatch" and Datadog's intake renames them
+ * from the log group (aws.awslogs.logGroup); every other source is kept as resolved.
+ */
+function cloudwatchSource(source: string, logGroup: unknown): string {
+  const isRedshift = source === "cloudwatch" && typeof logGroup === "string" && logGroup.startsWith("/aws/redshift/");
+  return isRedshift ? "redshift" : source;
+}
+
 export function toLog(e: any, defaults: { host?: string; service?: string; source?: string; tags?: string[] } = {}): LogIn {
   let attrs: Record<string, any> = {};
   let message = e.message ?? e.msg ?? "";
@@ -347,12 +356,14 @@ export function toLog(e: any, defaults: { host?: string; service?: string; sourc
   const textLevel = !hasLevelField && !structured && typeof message === "string" ? levelFromMessage(message) : undefined;
   const status = normStatus(attrs.level ?? attrs.severity ?? textLevel ?? (e.status && e.status !== "info" ? e.status : undefined) ?? e.level ?? e.status);
   const traceId = attrs?.dd?.trace_id ?? attrs["dd.trace_id"] ?? null;
+  // "service" is reserved, so attrs.service can only come from a JSON message; like Datadog, it wins over the agent's.
+  const jsonService = typeof attrs.service === "string" && attrs.service !== "" ? attrs.service : undefined;
   return {
     ts: ts < 1e12 ? ts * 1000 : ts,
     status,
-    service: String(e.service ?? attrs.service ?? defaults.service ?? tagValue(tags, "service") ?? ""),
+    service: String(jsonService ?? e.service ?? attrs.service ?? defaults.service ?? tagValue(tags, "service") ?? ""),
     host: String(e.hostname ?? e.host ?? defaults.host ?? ""),
-    source: String(e.ddsource ?? e.source ?? defaults.source ?? ""),
+    source: cloudwatchSource(String(e.ddsource ?? e.source ?? defaults.source ?? ""), attrs.aws?.awslogs?.logGroup),
     message: typeof message === "string" ? message : JSON.stringify(message),
     tags,
     attributes: attrs,
