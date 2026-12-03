@@ -13,6 +13,7 @@ export const SECTIONS: { id: string; title: string; group: string }[] = [
   { id: "python", title: "Python", group: "Add DataCat to your code" },
   { id: "migrate", title: "Migrating from Datadog", group: "Add DataCat to your code" },
   { id: "monitors", title: "Alert on your app", group: "Guides" },
+  { id: "synthetics", title: "Uptime checks (Synthetics)", group: "Guides" },
   { id: "dashboards", title: "Build a dashboard", group: "Guides" },
   { id: "query-syntax", title: "Query & search syntax", group: "Reference" },
   { id: "http-api", title: "HTTP API", group: "Reference" },
@@ -526,6 +527,45 @@ apm_config:
   "value": 7, "threshold": 5, "group": "service:checkout",
   "tags": ["service:checkout"], "date": "2026-11-10T20:40:00.000Z"
 }`}</Code>
+            </>
+          )}
+
+          {section === "synthetics" && (
+            <>
+              <H2>Uptime checks (Synthetics)</H2>
+              <P>
+                Synthetic tests check your endpoints from DataCat on a schedule. Each test gets its own monitor (type <C>synthetics alert</C>), so failures
+                notify the same webhook and Slack channels as your other monitors.
+              </P>
+              <H3>Test types</H3>
+              <ul className="list-disc pl-5 space-y-1 text-[13.5px] text-ink-2 my-2 max-w-3xl">
+                <li>
+                  <b>HTTP</b>: requests a URL and checks the response, e.g. <C>status code is 200</C> and <C>response time less than 5000 ms</C>, every 5
+                  minutes. You can also assert on the body or a header.
+                </li>
+                <li>
+                  <b>SSL</b>: connects to <C>host:443</C> and checks the TLS certificate, e.g. <C>expires in more than 14 days</C>, every 6 hours.
+                </li>
+              </ul>
+              <H3>Create a test</H3>
+              <Steps>
+                <li>
+                  Go to{" "}
+                  <Link className="text-primary" href="/synthetics/tests/create">
+                    Synthetics → New Test
+                  </Link>{" "}
+                  and pick HTTP or SSL.
+                </li>
+                <li>Enter the URL (or host and port), adjust the assertions, and choose how often it runs and how long it must fail before alerting.</li>
+                <li>
+                  Write the notification message and mention a channel, e.g.{" "}
+                  <C>{"Health check failed: {{{synthetics.attributes.result.failure.message}}} @slack-oncall"}</C>.
+                </li>
+                <li>
+                  Click <b>Create</b>. The test page shows uptime, response times or certificate expiry, and every run with its assertion results. Use{" "}
+                  <b>Run now</b> to check immediately.
+                </li>
+              </Steps>
             </>
           )}
 

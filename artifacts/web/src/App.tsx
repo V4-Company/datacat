@@ -12,6 +12,7 @@ import { ApmServices, ApmService, TraceExplorer, TraceView } from "@/pages/Apm";
 import { Events, OrgSettings, AgentSetup, Home, Login } from "@/pages/Misc";
 import { Docs } from "@/pages/Docs";
 import { McpSetup } from "@/pages/Mcp";
+import { SyntheticList, SyntheticEdit, SyntheticDetail } from "@/pages/Synthetics";
 
 export default function App() {
   const auth = useAuthUser();
@@ -34,6 +35,10 @@ export default function App() {
             <Route path="/monitors/create" component={MonitorEdit} />
             <Route path="/monitors/:id/edit" component={MonitorEdit} />
             <Route path="/monitors/:id" component={MonitorStatus} />
+            <Route path="/synthetics/tests" component={SyntheticList} />
+            <Route path="/synthetics/tests/create" component={SyntheticEdit} />
+            <Route path="/synthetics/tests/:publicId/edit">{(p: { publicId: string }) => <SyntheticEdit key={p.publicId} />}</Route>
+            <Route path="/synthetics/tests/:publicId">{(p: { publicId: string }) => <SyntheticDetail key={p.publicId} />}</Route>
             <Route path="/logs" component={LogsExplorer} />
             <Route path="/apm/services" component={ApmServices} />
             <Route path="/apm/services/:service" component={ApmService} />
@@ -56,6 +61,9 @@ export default function App() {
             </Route>
             <Route path="/monitors">
               <Redirect to="/monitors/manage" />
+            </Route>
+            <Route path="/synthetics">
+              <Redirect to="/synthetics/tests" />
             </Route>
             <Route path="/apm">
               <Redirect to="/apm/services" />
