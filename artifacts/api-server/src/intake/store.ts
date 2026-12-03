@@ -132,7 +132,10 @@ function seriesIdHash(key: string): number {
   return parseInt(createHash("sha1").update(key).digest("hex").slice(0, 13), 16);
 }
 
-async function writeMetricsCh(orgId: number, series: PointIn[]) {
+/** Points DataCat derives itself (trace metrics): two different inputs can derive identical points, so they skip insert deduplication. */
+export type PointsOrigin = "sent" | "derived";
+
+async function writeMetricsCh(orgId: number, series: PointIn[], origin: PointsOrigin) {
   await ensureChSchema();
   const now = Math.floor(Date.now() / 1000);
   const hosts = new Set<string>();
@@ -171,13 +174,13 @@ async function writeMetricsCh(orgId: number, series: PointIn[]) {
   // Metadata first: if it fails nothing is written, and a retry writes both.
   await chInsert("metric_series", meta);
   for (const id of metaIds) lastSeenTouched.set(id, now);
-  await chInsert("metric_points", points);
+  await chInsert("metric_points", points, origin === "derived" ? { deduplicate_insert: "disable" } : {});
   const apps = newApps(orgId, valid);
   for (const h of hosts) await touchHost(orgId, h, apps.has(h) ? { apps: apps.get(h) } : {}, apps.has(h));
 }
 
-export async function writeMetrics(orgId: number, series: PointIn[]) {
-  if (useClickHouse) return writeMetricsCh(orgId, series);
+export async function writeMetrics(orgId: number, series: PointIn[], origin: PointsOrigin = "sent") {
+  if (useClickHouse) return writeMetricsCh(orgId, series, origin);
   const now = Math.floor(Date.now() / 1000);
   const vals: any[] = [];
   const rows: string[] = [];
@@ -580,7 +583,7 @@ export async function writeSpans(orgId: number, spans: SpanIn[]) {
     out.push({ metric: `trace.${a.metric}.duration`, host: a.host, tags: a.tags, type: "gauge", points: [[a.ts, a.dur / a.hits]] });
   }
   try {
-    await writeMetrics(orgId, out);
+    await writeMetrics(orgId, out, "derived");
   } catch (e) {
     logger.warn({ err: e }, "trace metric derivation failed");
   }

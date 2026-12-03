@@ -82,7 +82,7 @@ export async function chQuery<T = any>(
 
 /** Insert rows as JSONEachRow. Async insert batches small inserts server-side; wait_for_async_insert=1 means the
  * request is acknowledged only after the data is written to a part on disk, so an ack is never lost on a crash. */
-export async function chInsert(table: string, rows: object[]) {
+export async function chInsert(table: string, rows: object[], settings: Record<string, string> = {}) {
   if (!rows.length) return;
   const body = `INSERT INTO ${table} FORMAT JSONEachRow\n` + rows.map((r) => JSON.stringify(r)).join("\n");
   const res = await fetch(
@@ -91,6 +91,7 @@ export async function chInsert(table: string, rows: object[]) {
       wait_for_async_insert: "1",
       async_insert_busy_timeout_ms: "200",
       input_format_skip_unknown_fields: "1",
+      ...settings,
     }),
     { method: "POST", headers: auth(), body },
   );
@@ -155,6 +156,13 @@ const DDL = [
    FROM ${DB}.spans WHERE is_top_level = 1 GROUP BY org_id, bucket, service, env, name, resource`,
 ];
 
+/**
+ * Inserts into metric_points whose whole block hashes like one of the last N (per partition) are dropped, sync and async
+ * alike, so a metrics request retried by its sender (Datadog Agent, OTel Collector) is not counted twice. The hashes
+ * live in a small log next to the table (about 70 bytes each); at 100 inserts per second, 100k of them cover 16 minutes.
+ */
+const METRIC_POINTS_DEDUP_WINDOW = 100_000;
+
 let ready: Promise<void> | null = null;
 export function ensureChSchema(): Promise<void> {
   if (!ready) {
@@ -163,6 +171,12 @@ export function ensureChSchema(): Promise<void> {
       for (const sql of DDL) await chQuery(sql, {}, { noDb: sql.startsWith("CREATE DATABASE") });
       // installs created before weighted distribution points
       await chQuery(`ALTER TABLE ${DB}.metric_points${onCluster} ADD COLUMN IF NOT EXISTS weight Float64 DEFAULT 1 CODEC(ZSTD(1))`);
+      // Metadata-only (no data is rewritten), so it is instant on large tables. Replicated tables deduplicate through
+      // Keeper already. On failure ingestion goes on without deduplication.
+      if (!CLUSTER)
+        await chQuery(`ALTER TABLE ${DB}.metric_points MODIFY SETTING non_replicated_deduplication_window = ${METRIC_POINTS_DEDUP_WINDOW}`).catch((err) =>
+          logger.warn({ err: String(err) }, "metric_points deduplication setting failed; retried requests may count twice"),
+        );
       // keep TTLs in step with DATACAT_RETENTION_DAYS when it changes between restarts
       for (const [t, e] of [
         ["spans", "toDateTime(intDiv(start_ms, 1000))"],
