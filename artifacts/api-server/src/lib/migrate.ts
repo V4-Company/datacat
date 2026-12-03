@@ -92,6 +92,27 @@ CREATE INDEX IF NOT EXISTS notification_log_retry ON notification_log(next_attem
   `
 ALTER TABLE metric_points ADD COLUMN IF NOT EXISTS weight double precision;
 `,
+  // 4: synthetic API tests (HTTP and SSL) and their results; app data, kept in PostgreSQL with either telemetry storage
+  `
+CREATE TABLE IF NOT EXISTS synthetic_tests (
+ id serial PRIMARY KEY, public_id text NOT NULL UNIQUE, org_id integer NOT NULL, name text NOT NULL,
+ type text NOT NULL DEFAULT 'api', subtype text NOT NULL, config jsonb NOT NULL, options jsonb NOT NULL DEFAULT '{}',
+ locations text[] NOT NULL DEFAULT '{}', status text NOT NULL DEFAULT 'live', message text NOT NULL DEFAULT '',
+ tags text[] NOT NULL DEFAULT '{}', monitor_id integer, creator_id varchar, creator_name text,
+ created_at timestamptz NOT NULL DEFAULT now(), modified_at timestamptz NOT NULL DEFAULT now(),
+ next_run_at bigint NOT NULL DEFAULT 0, last_run_at bigint, running_until bigint, resumed_at bigint
+);
+CREATE INDEX IF NOT EXISTS synthetic_tests_org ON synthetic_tests(org_id);
+CREATE INDEX IF NOT EXISTS synthetic_tests_due ON synthetic_tests(status, next_run_at);
+CREATE TABLE IF NOT EXISTS synthetic_results (
+ id bigserial PRIMARY KEY, org_id integer NOT NULL, test_id integer NOT NULL, ts bigint NOT NULL, finished_at bigint,
+ source text NOT NULL DEFAULT 'scheduled', passed boolean NOT NULL,
+ duration_ms real, status_code integer, error text, failure_code text, cert_expires_at bigint,
+ assertions jsonb NOT NULL DEFAULT '[]', attempts integer NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS synthetic_results_test_ts ON synthetic_results(test_id, ts DESC);
+CREATE INDEX IF NOT EXISTS synthetic_results_ts ON synthetic_results(ts);
+`,
 ];
 
 export async function migrateDatabase() {

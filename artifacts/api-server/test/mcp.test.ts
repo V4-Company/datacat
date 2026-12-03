@@ -123,6 +123,7 @@ test("tools/list: read-only tools with object schemas that refuse unknown argume
       "search_logs",
       "aggregate_logs",
       "list_monitors",
+      "list_synthetics",
       "list_dashboards",
       "get_dashboard",
     ],
@@ -293,6 +294,63 @@ test("query_metrics: calls the metrics API with the internal read-only credentia
     ]).length,
     2,
   );
+});
+
+test("list_synthetics: reads the synthetics API with the uptime range and summarizes each test", async () => {
+  const day = 86_400_000;
+  routes = {
+    "GET /api/v1/synthetics/tests": () => ({
+      json: {
+        tests: [
+          {
+            public_id: "abc-def-ghi",
+            name: "creator api",
+            subtype: "http",
+            status: "live",
+            config: { request: { method: "GET", url: "https://example.com/health" } },
+            options: { tick_every: 300 },
+            overall_state: "Alert",
+            last_result: {
+              check_time: 1767225600000,
+              passed: false,
+              duration_ms: 31.5,
+              status_code: 503,
+              error: "Assertion failed: status code is 200, got 503",
+            },
+            uptime: { pct: 97.5, checks: 288 },
+          },
+          {
+            public_id: "jkm-npq-rst",
+            name: "creator cert",
+            subtype: "ssl",
+            status: "paused",
+            config: { request: { host: "example.com", port: 443 } },
+            options: { tick_every: 21600 },
+            overall_state: "OK",
+            last_result: { check_time: 1767225600000, passed: true, duration_ms: 12, cert_expires_at: Date.now() + 20.5 * day },
+            uptime: { pct: null, checks: 0 },
+          },
+        ],
+      },
+    }),
+  };
+  calls.length = 0;
+  const all = JSON.parse((await callTool("list_synthetics", { from: "now-7d" })).content[0].text);
+  assert.equal(calls[0].method, "GET");
+  assert.equal(Number(calls[0].query.get("to")) - Number(calls[0].query.get("from")), 7 * 86400);
+  assert.equal(all.tests_total, 2);
+  assert.deepEqual(all.tests[0].target, "GET https://example.com/health");
+  assert.equal(all.tests[0].monitor_state, "Alert");
+  assert.equal(all.tests[0].last_result.error, "Assertion failed: status code is 200, got 503");
+  assert.equal(all.tests[0].uptime_pct, 97.5);
+  assert.equal(all.tests[1].target, "example.com:443");
+  assert.equal(all.tests[1].last_result.cert_days_left, 20);
+  const live = JSON.parse((await callTool("list_synthetics", { status: "live", search: "API" })).content[0].text);
+  assert.deepEqual(
+    live.tests.map((t: { public_id: string }) => t.public_id),
+    ["abc-def-ghi"],
+  );
+  assert.equal((await callTool("list_synthetics", { status: "broken" })).isError, true);
 });
 
 test("API errors and timeouts are tool errors with the API's message", async () => {

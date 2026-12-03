@@ -72,7 +72,11 @@ export function embeddedIpv4(ip: string): string | null {
 }
 
 export function isBlockedAddress(ip: string): boolean {
-  if (allowPrivate) return false;
+  return !allowPrivate && isPrivateAddress(ip);
+}
+
+/** True for loopback, private, link-local, metadata and other non-public addresses (and anything that is not an IP). */
+export function isPrivateAddress(ip: string): boolean {
   const family = net.isIP(ip);
   if (!family) return true;
   if (family === 6) {
@@ -95,32 +99,55 @@ export function checkWebhookUrl(raw: string): URL {
   const host = u.hostname.replace(/^\[|\]$/g, "");
   if (net.isIP(host) && isBlockedAddress(host))
     throw Object.assign(new Error("Webhook URLs on private or local addresses are disabled (DATACAT_ALLOW_PRIVATE_WEBHOOKS)"), { status: 400 });
-  if (!allowPrivate && /^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i.test(host))
+  if (!allowPrivate && isLocalHostname(host))
     throw Object.assign(new Error("Webhook URLs on private or local addresses are disabled (DATACAT_ALLOW_PRIVATE_WEBHOOKS)"), { status: 400 });
   return u;
 }
 
-const safeLookup: net.LookupFunction = (hostname, options, callback) => {
-  dns.lookup(hostname, { ...options, all: true }, (err, addresses) => {
-    if (err) return (callback as any)(err);
-    const list = addresses as dns.LookupAddress[];
-    const bad = list.find((a) => isBlockedAddress(a.address));
-    if (bad) return (callback as any)(Object.assign(new Error(`refused: ${hostname} resolves to a private or local address`), { code: "EBLOCKED" }));
-    if ((options as any)?.all) return (callback as any)(null, list);
-    (callback as any)(null, list[0].address, list[0].family);
-  });
-};
+/** Names that only resolve inside a network: localhost and the .localhost, .local and .internal domains. */
+export function isLocalHostname(host: string): boolean {
+  return /^(localhost|.*\.localhost|.*\.local|.*\.internal)$/i.test(host);
+}
+
+/** Resolves every address of a hostname (dns.lookup with all: true; replaceable in tests). */
+export type ResolveAll = (
+  hostname: string,
+  options: dns.LookupAllOptions,
+  callback: (err: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void,
+) => void;
+const systemResolveAll: ResolveAll = (hostname, options, callback) => dns.lookup(hostname, options, callback);
+
+/** A DNS lookup for http/tls connections that fails with code EBLOCKED when any resolved address is refused. */
+export function guardedLookup(refused: (ip: string) => boolean, resolveAll: ResolveAll = systemResolveAll): net.LookupFunction {
+  return (hostname, options, callback) => {
+    resolveAll(hostname, { ...(options as dns.LookupOptions), all: true }, (err, addresses) => {
+      if (err) return (callback as any)(err);
+      const list = addresses;
+      const bad = list.find((a) => refused(a.address));
+      if (bad) return (callback as any)(Object.assign(new Error(`refused: ${hostname} resolves to a private or local address`), { code: "EBLOCKED" }));
+      if ((options as any)?.all) return (callback as any)(null, list);
+      (callback as any)(null, list[0].address, list[0].family);
+    });
+  };
+}
+
+const safeLookup = guardedLookup(isBlockedAddress);
 
 // Headers that control the connection or message framing; DataCat sets these itself.
 const RESERVED_HEADERS = new Set(["host", "transfer-encoding", "connection", "content-length", "upgrade", "te", "keep-alive", "proxy-connection", "trailer"]);
 
 /** Validates custom webhook headers: a JSON object of string values, without connection or framing headers. */
 export function checkWebhookHeaders(h: unknown): Record<string, string> | null {
+  return checkCustomHeaders(h, "a webhook");
+}
+
+/** Custom outbound request headers (webhooks, synthetic tests); `target` names the destination in error messages. */
+export function checkCustomHeaders(h: unknown, target: string): Record<string, string> | null {
   if (h === null || h === undefined) return null;
   if (typeof h !== "object" || Array.isArray(h)) throw Object.assign(new Error("headers must be a JSON object"), { status: 400 });
   for (const [k, v] of Object.entries(h as Record<string, unknown>)) {
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(k)) throw Object.assign(new Error(`Invalid header name: ${k}`), { status: 400 });
-    if (RESERVED_HEADERS.has(k.toLowerCase())) throw Object.assign(new Error(`The ${k} header cannot be set on a webhook`), { status: 400 });
+    if (RESERVED_HEADERS.has(k.toLowerCase())) throw Object.assign(new Error(`The ${k} header cannot be set on ${target}`), { status: 400 });
     if ((typeof v !== "string" && typeof v !== "number") || /[\r\n]/.test(String(v)))
       throw Object.assign(new Error(`Header ${k} must be a single-line string`), { status: 400 });
   }

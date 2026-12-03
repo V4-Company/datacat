@@ -164,12 +164,12 @@ use systemd `EnvironmentFile`.
 | `PORT` | `3000`, HTTP listener. In Compose this controls the published host port; the container listens on 3000. |
 | `PUBLIC_URL` | Canonical external origin, e.g. `https://observe.example.com`. Used for invite links, installer and in-app documentation. **Required when `NODE_ENV=production`**; in development it falls back to the request origin. No path prefix. |
 | `SESSION_SECRET` | **Required in production**, at least 32 random characters. Signs session cookies. Changing it signs browser sessions out. |
-| `DATACAT_RETENTION_DAYS` | `15`, positive telemetry retention window. Legacy `RETENTION_DAYS` is accepted with lower priority. With PostgreSQL, cleanup runs hourly; with ClickHouse it is a table TTL. |
+| `DATACAT_RETENTION_DAYS` | `15`, positive telemetry retention window. Legacy `RETENTION_DAYS` is accepted with lower priority. With PostgreSQL, cleanup runs hourly; with ClickHouse it is a table TTL. Synthetic test results (always in PostgreSQL) are pruned hourly with either storage. |
 | `DATACAT_STORAGE` | `postgres`. Telemetry storage: `postgres` or `clickhouse` (see "Choosing telemetry storage"). App data always stays in PostgreSQL. |
 | `DATACAT_CLICKHOUSE_URL` | `http://127.0.0.1:8123`. ClickHouse HTTP endpoint, used when `DATACAT_STORAGE=clickhouse`. |
 | `DATACAT_CLICKHOUSE_DB` / `DATACAT_CLICKHOUSE_USER` / `DATACAT_CLICKHOUSE_PASSWORD` | `datacat` / `default` / empty. ClickHouse database (created on startup) and credentials. |
 | `DATACAT_CLICKHOUSE_CLUSTER` | Empty. Optional ClickHouse cluster name: tables are created as replicated tables `ON CLUSTER` (needs ClickHouse Keeper). |
-| `DATACAT_BACKGROUND_JOBS` | `true`. Set `false` on extra API processes that share one database so monitors are evaluated and notifications sent by exactly one process. |
+| `DATACAT_BACKGROUND_JOBS` | `true`. Set `false` on extra API processes that share one database so monitors are evaluated, synthetic tests run and notifications sent by exactly one process. |
 | `DATACAT_MAX_BODY_MB` | `16`. Maximum intake request body (compressed); larger requests get 413. |
 | `DATACAT_MAX_DECOMPRESSED_MB` | `64`. Maximum decompressed intake payload (protects against gzip/zstd bombs); 413 when exceeded. |
 | `DATACAT_MAX_ATTRIBUTE_CHARS` / `DATACAT_MAX_LOG_MESSAGE_CHARS` | `25000` / `262144`. Longer span/log attribute values and log messages are truncated before storage (records keep at most 500 attributes). |
@@ -187,6 +187,7 @@ use systemd `EnvironmentFile`.
 | `DATACAT_OIDC_LABEL` | `Google`. Provider name on the login button ("Continue with Google"). |
 | `DATACAT_OIDC_ORG_ID` | Empty. Organization new single sign-on users join. Defaults to the organization created at first-run setup; required if the database has more than one organization. |
 | `DATACAT_ALLOW_PRIVATE_WEBHOOKS` | `false`. Webhook and Slack channels may not target loopback, private, link-local or metadata addresses, and redirects are not followed. Set `true` for receivers on your own network. |
+| `DATACAT_SYNTHETICS_ALLOW_PRIVATE` | `false`. Synthetic tests may not target loopback, private, link-local or metadata addresses (literals, every address a name resolves to, and each redirect hop), nor `localhost`, `*.local` or `*.internal`. Set `true` to check services on your own network. Independent of `DATACAT_ALLOW_PRIVATE_WEBHOOKS`. |
 | `DATACAT_CLICKHOUSE_ASYNC_INSERT` | `1`. ClickHouse async inserts; each request still waits for the insert to be acknowledged. |
 | `DATACAT_STATS_FLUSH_MS` | `10000`. How often APM rollups are written (PostgreSQL storage). |
 | `NODE_ENV` | Set to `production`; development enables pretty logging. |
@@ -304,7 +305,7 @@ claude mcp add --transport http datacat https://observe.example.com/api/mcp \
 ```
 
 Tools: `list_services`, `get_service`, `search_spans`, `get_trace`, `query_metrics`, `search_metrics`,
-`get_metric_tags`, `search_logs`, `aggregate_logs`, `list_monitors`, `list_dashboards` and `get_dashboard`.
+`get_metric_tags`, `search_logs`, `aggregate_logs`, `list_monitors`, `list_synthetics`, `list_dashboards` and `get_dashboard`.
 They only read, with either credential: each tool calls DataCat's own HTTP API over loopback with an
 internal credential (a random secret made at startup and held in memory) for the caller's
 organization, and the API accepts that credential for reads only. An admin's key pair therefore gets
@@ -313,6 +314,105 @@ no write access through MCP. Results are compact and capped (at most 200 logs or
 queries use Datadog syntax. Telemetry can contain personal data, and whatever a tool returns is sent to
 the assistant's model provider; use a dedicated token or application key and revoke it when no longer
 needed.
+
+### Synthetic tests (HTTP and SSL checks)
+
+DataCat runs API checks on a schedule and alerts through a monitor, with the same API and alerting
+semantics as Datadog's synthetic API tests, so existing tests can be imported (see below).
+
+- **HTTP** (`subtype: "http"`): any method, URL, headers and body; timeout 1–60 s (default 30).
+  Redirects are followed only with `options.follow_redirects` (up to 10, each hop checked again; a
+  redirect to another origin carries none of the test's headers). At most 64 KB of the body is
+  read for body assertions and bodies are never stored. For `https` URLs the certificate expiry is
+  recorded; an untrusted or self-signed certificate fails the check unless `options.accept_self_signed`.
+- **SSL** (`subtype: "ssl"`): TLS handshake with `host` and `port` (default 443, SNI set), checks that
+  the chain is trusted (unless `accept_self_signed`) and records the certificate expiry.
+- **Assertions**: `statusCode` (`is`, `isNot`, `lessThan`, `moreThan`), `responseTime` in ms
+  (`lessThan`, `moreThan`; also on SSL tests), `body` and `header` with `property` (`is`, `isNot`,
+  `contains`, `doesNotContain`, `matches`, `doesNotMatch`; regular expressions up to 500 characters,
+  without nested quantifiers or back-references), `certificate` (`isInMoreThan` N days, SSL tests). A run
+  passes when the request succeeds and every assertion holds. Regular expressions run in a separate worker
+  thread with a 200 ms limit; one that takes longer fails its assertion (`… matches /…/ timed out`), and each one
+  counts 1 s towards the run's time budget.
+- **Schedule**: `options.tick_every` 60–604800 s (default 300); `options.retry` `{count: 0–3, interval:
+  ms up to 60000}` retries a failed run before it counts as failed. One run (every attempt's timeout plus
+  the retry waits, plus 1 s per regular expression assertion and attempt) may take at most 300 s. At most 3 checks of one organization run at the same time, across
+  all server processes, and organizations take turns, so one organization's slow targets cannot hold up the
+  others. `locations` is stored but every check runs from the DataCat server; `min_location_failed` and other
+  location options are ignored.
+- **Header values and URL query values** can hold credentials: only admins see them. Members, key pairs and
+  MCP see `…` instead of each value (header and parameter names are kept, e.g. `https://api.example.com/health?api_key=…`).
+  A `PUT` that sends `…` back keeps the stored value: for the URL, when it is exactly the hidden form of the stored
+  URL; for a header, only while the URL's origin (scheme, host and port) is unchanged. Changing the origin requires
+  re-entering hidden header values, so a stored credential is never sent to another server.
+- Each organization can have up to 500 tests. Results are kept for `DATACAT_RETENTION_DAYS`.
+
+**Checks run from the DataCat server itself.** If DataCat, its database or its network is down, checks
+stop too, and nothing alerts about it. Keep an independent heartbeat (an external uptime check of
+`<PUBLIC_URL>/api/healthz`, or a dead man's switch) for DataCat itself.
+
+API (Datadog-compatible; a member's session or an API key + application key pair):
+
+```sh
+H=(-H "DD-API-KEY: $API_KEY" -H "DD-APPLICATION-KEY: $APP_KEY" -H "content-type: application/json")
+curl "${H[@]}" -X POST https://observe.example.com/api/v1/synthetics/tests/api --data '{
+  "name": "checkout health", "type": "api", "subtype": "http",
+  "config": {"request": {"method": "GET", "url": "https://checkout.example.com/health", "timeout": 30},
+             "assertions": [{"type": "statusCode", "operator": "is", "target": 200},
+                            {"type": "responseTime", "operator": "lessThan", "target": 5000}]},
+  "options": {"tick_every": 300, "min_failure_duration": 300, "retry": {"count": 1, "interval": 30000},
+              "monitor_name": "[checkout] API down", "monitor_priority": 1,
+              "monitor_options": {"renotify_interval": 30, "renotify_occurrences": 4}},
+  "message": "{{#is_alert}}{{{synthetics.attributes.result.failure.message}}} @webhook-oncall{{/is_alert}}",
+  "tags": ["service:checkout"]}'
+```
+
+| Request | Purpose |
+| --- | --- |
+| `GET /api/v1/synthetics/tests` | All tests with `overall_state`, `last_result` and `uptime_24h` (add `from`/`to` for an `uptime` object over another range). |
+| `POST /api/v1/synthetics/tests/api` | Create (returns the test, with its `public_id` and `monitor_id`). |
+| `GET /api/v1/synthetics/tests/<public_id>` (or `/tests/api/<public_id>`) | One test. |
+| `PUT /api/v1/synthetics/tests/api/<public_id>` | Full update (send the whole definition). |
+| `PUT /api/v1/synthetics/tests/<public_id>/status` | `{"new_status": "live" \| "paused"}`. |
+| `POST /api/v1/synthetics/tests/trigger` | `{"tests": [{"public_id": "…"}]}` (up to 3): run now, one attempt without retries. The result is stored with `source: "manual"` and returned, but does not change the monitor (as in Datadog). Answers 429 when the organization already has 3 checks running or the test is running. |
+| `GET /api/v1/synthetics/tests/<public_id>/results` | Results newest first, each with `source` (`scheduled` or `manual`); `from_ts`/`to_ts` (ms) and `limit` (default 100, max 1000). |
+| `POST /api/v1/synthetics/tests/delete` | `{"public_ids": ["…"]}`: delete tests, their results and their monitors. |
+
+**Monitor.** Creating a test creates its monitor (type `synthetics alert`, query
+`synthetics("<public_id>") > 0`) with the test's message and tags, `options.monitor_name` (or the test
+name), `monitor_priority` and `monitor_options.renotify_interval` / `renotify_occurrences`; updates keep it
+in sync and deleting the test deletes it. Only scheduled runs count. The monitor alerts when the test has been
+failing (every run since the last passed one) for at least `options.min_failure_duration` seconds (0: on the
+first failed run after retries) and recovers on the next passed run. A paused test is OK, so pausing an alerting
+test sends a recovery; after resuming, failures from before the pause no longer count. When no run has finished
+for `max(3 intervals, 1 interval + the longest possible run)`, the monitor reports No Data only if you enable
+`notify_no_data` on it (otherwise it keeps its state). Messages can use
+`{{synthetics.attributes.result.failure.message}}` (e.g. `Assertion failed: status code is 200, got 503`,
+`Error: connect ETIMEDOUT host:443`, `Certificate expires in 10 days (expected more than 14)`),
+`…result.failure.code` (`ASSERTION_FAILED`, `TIMEOUT`, `DNS`, `CONNREFUSED`, `CONNRESET`, `SSL`, `BLOCKED`,
+`TOO_MANY_REDIRECTS`, `ERROR`), `synthetics.attributes.test.name` / `.public_id` and the test's tags
+(`{{service.name}}`). In all monitor messages, `{{{var}}}` works like `{{var}}`, `{{#is_renotify}}` is
+true on renotifications (when `is_alert` or `is_warning` is also true, as in Datadog, so the first alert
+text is usually wrapped in `{{^is_renotify}}`), sections can be nested,
+`{{#is_match "env.name" "prod" "staging"}}…{{/is_match}}` (the tag value contains one of the values) and
+`{{#is_exact_match …}}` (equals one) work, also negated with `^`, and helpers DataCat does not implement
+(`{{local_time …}}`, `{{eval …}}`) render as nothing.
+
+**Import from Datadog.** `scripts/import-datadog-synthetics.mjs` (Node 22, no dependencies) copies
+Datadog API tests with subtype `http` or `ssl`. It prints the plan by default; `--apply` writes. Tests
+are matched by the tag `datadog_test_id:<id>`, so running it again updates them, and imported tests are
+also tagged `source:datadog-migration`. `--name-suffix` (default `" [datacat]"`) is appended to each
+monitor name; `--status paused` imports everything paused (e.g. to compare before switching Datadog off);
+`--only id1,id2` limits the run. Browser and multistep tests, other subtypes, unsupported assertions and
+tests using Datadog variables (`{{ VAR }}`) are listed as skipped. Create the notification channels the
+messages mention (`@webhook-…`) in DataCat first.
+
+```sh
+DD_API_KEY=… DD_APP_KEY=… DD_SITE=datadoghq.com \
+DATACAT_URL=https://observe.example.com DATACAT_API_KEY=… DATACAT_APP_KEY=… \
+node scripts/import-datadog-synthetics.mjs            # plan
+node scripts/import-datadog-synthetics.mjs --apply    # write
+```
 
 ## 4. Release assets and host agent
 
