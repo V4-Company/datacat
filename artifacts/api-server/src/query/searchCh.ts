@@ -1,6 +1,7 @@
 // Search syntax -> ClickHouse WHERE fragment (Log Explorer, Trace Explorer, log/APM monitors).
 // Same grammar as query/search.ts (the Postgres version); values are always bound as typed parameters.
 import { ChParams } from "../lib/ch";
+import { HttpError } from "../lib/http";
 
 export type ChField = { kind: "col" | "tags" | "num" | "map"; sql: string; numSql?: string; valueMap?: Record<string, number> };
 export type ChResolver = (key: string, isAttr: boolean, b: ChParams) => ChField | null;
@@ -186,4 +187,33 @@ export function spanWhereCh(orgId: number, query: string, from: number, to: numb
   const b = new ChParams();
   const where = `org_id = ${b.p(orgId, "UInt32")} AND start_ms >= ${b.p(from * 1000, "Int64")} AND start_ms < ${b.p(to * 1000, "Int64")} AND ${compileSearchCh(query || "*", spanResolverCh, b, "resource")}`;
   return { where, b };
+}
+
+/** SQL for a log facet (column, @attribute or tag key); keys are bound as parameters. */
+export function logFacetCh(f: string, b: ChParams): string {
+  if (["status", "service", "host", "source"].includes(f)) return f;
+  if (f.startsWith("@")) return `attrs[${b.p(f.slice(1))}]`;
+  const prefix = b.p(f + ":");
+  return `substring(arrayFirst(t -> startsWith(t, ${prefix}), tags), length(${prefix}) + 1)`;
+}
+/** A numeric log attribute (non-numeric values become NULL). */
+export function logNumberCh(metric: string, b: ChParams): string {
+  return `toFloat64OrNull(attrs[${b.p(metric.replace(/^@/, ""))}])`;
+}
+
+/** SQL for a span facet (service, resource_name, status, @duration, @attribute, other tags), as search resolves it. */
+export function spanFacetCh(f: string, b: ChParams): string {
+  if (f === "status") return "if(error = 1, 'error', 'ok')";
+  return spanFieldCh(f, b).sql;
+}
+/** A numeric span field: @duration in nanoseconds, or a numeric attribute (other values become NULL). */
+export function spanNumberCh(metric: string, b: ChParams): string {
+  const f = spanFieldCh(metric, b);
+  return f.numSql ?? `toFloat64OrNull(${f.sql})`;
+}
+function spanFieldCh(f: string, b: ChParams): ChField {
+  const isAttr = f.startsWith("@");
+  const field = spanResolverCh(isAttr ? f.slice(1) : f, isAttr, b);
+  if (!field) throw new HttpError(400, `Unknown span facet: ${f}`);
+  return field;
 }

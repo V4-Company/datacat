@@ -15,8 +15,9 @@ import {
   evalFormula,
   type SeriesSet,
 } from "../query/metrics";
-import { compileSearch, logResolver, spanResolver, SqlBuilder, jsonPath, safeNumber } from "../query/search";
-import { v2Search, v2Page, parseAggregate, toBuckets, aggregatePasses, mergeBuckets, limitBuckets, PERCENTILE, type AggregateRequest } from "../query/v2";
+import { SqlBuilder, logWhere, spanWhere, logFacetSql, logNumberSql } from "../query/search";
+import { v2Search, v2Page, parseAggregate } from "../query/v2";
+import { aggregateEvents } from "../query/events";
 import { filterHosts } from "../query/hosts";
 import { normalizeTraceId } from "../intake/decode";
 
@@ -33,8 +34,8 @@ router.post(
   "/ui/metrics/query",
   h(async (req, res) => {
     const { from, to } = range(req);
-    const { queries, formulas, vars, interval } = req.body ?? {};
-    const r = await runQueries(req.orgId!, { queries: queries ?? [], formulas, from, to, vars, interval });
+    const { queries, formulas, vars, interval, response_format } = req.body ?? {};
+    const r = await runQueries(req.orgId!, { queries: queries ?? [], formulas, from, to, vars, interval, response_format });
     res.json({ ...r, from, to });
   }),
 );
@@ -241,27 +242,6 @@ async function cappedCount(table: string, where: string, params: any[]) {
 // Facet values are computed over the most recent 50,000 matches (exact below that).
 const FACET_SAMPLE = 50000;
 // ---------- Logs ----------
-function logWhere(orgId: number, query: string, from: number, to: number) {
-  const b = new SqlBuilder([orgId, from * 1000, to * 1000]);
-  const where = `org_id=$1 AND ts >= $2 AND ts < $3 AND ${compileSearch(query || "*", logResolver, b, "message")}`;
-  return { where, params: b.params, b };
-}
-const LOG_COLUMNS = ["status", "service", "host", "source"];
-const likeEsc = (s: string) => s.replace(/[\\%_]/g, (m) => "\\" + m);
-/** SQL for a log facet (column, @attribute or tag key); keys are bound as parameters. */
-function logFacetSql(f: string, b: SqlBuilder): string {
-  if (LOG_COLUMNS.includes(f)) return f;
-  if (f.startsWith("@")) return logAttrSql(f.slice(1), b);
-  return `(select substr(t, ${b.p(f.length + 2)}::int) from unnest(tags) t where t like ${b.p(likeEsc(f) + ":%")} limit 1)`;
-}
-/** A log attribute as text: a nested path (a.b.c) or a flat dotted key ("http.status_code"), as search resolves it. */
-function logAttrSql(key: string, b: SqlBuilder): string {
-  return `COALESCE(${jsonPath("attributes", key, b)}, attributes ->> ${b.p(key)}::text)`;
-}
-/** A numeric log attribute (non-numeric values become NULL instead of failing the query). */
-function logNumberSql(metric: string, b: SqlBuilder): string {
-  return safeNumber(logAttrSql(metric.replace(/^@/, ""), b));
-}
 router.post(
   "/ui/logs/search",
   h(async (req, res) => {
@@ -393,36 +373,12 @@ router.post("/v2/logs/events/search", logsSearchV2);
 router.get("/v2/logs/events", logsSearchV2);
 
 // v2 log analytics: group and count (POST /api/v2/logs/analytics/aggregate)
-function aggregateComputeSql(c: AggregateRequest["computes"][number], b: SqlBuilder): string {
-  if (c.aggregation === "count") return "count(*)::double precision";
-  const metric = c.metric!;
-  if (c.aggregation === "cardinality") return `count(distinct ${logFacetSql(metric, b)})::double precision`;
-  const x = logNumberSql(metric, b);
-  if (c.aggregation in PERCENTILE) return `percentile_cont(${PERCENTILE[c.aggregation]}) within group (order by ${x})`;
-  return `${c.aggregation}(${x})`;
-}
 router.post(
   "/v2/logs/analytics/aggregate",
   h(async (req, res) => {
     const started = Date.now();
-    const a = parseAggregate(req.body);
-    const parts = [];
-    for (const pass of aggregatePasses(a, (f, t) => pickInterval(f, t, 60))) {
-      const { where, b } = logWhere(req.orgId!, a.query, a.from, a.to);
-      const groups = a.groupBy.map((g, i) => `${logFacetSql(g.facet, b)} as g${i}`);
-      const computes = pass.computes.map((c) => `${aggregateComputeSql(c, b)} as ${c.name}`);
-      const ts = pass.interval !== null;
-      const sel = [...groups, ...(ts ? [`(ts / 1000 / ${pass.interval}) * ${pass.interval} as t`] : []), ...computes];
-      const by = [...a.groupBy.map((_, i) => i + 1), ...(ts ? [groups.length + 1] : [])];
-      const rows = (
-        await pool.query(
-          `select ${sel.join(", ")} from logs where ${where} ${by.length ? `group by ${by.join(",")}` : ""} ${ts ? "order by t" : ""} limit 100000`,
-          b.params,
-        )
-      ).rows;
-      parts.push(toBuckets({ ...a, computes: pass.computes }, rows));
-    }
-    res.json({ data: { buckets: limitBuckets(a, mergeBuckets(parts)) }, meta: { status: "done", elapsed: Date.now() - started } });
+    const buckets = await aggregateEvents(req.orgId!, "logs", parseAggregate(req.body), (f, t) => pickInterval(f, t, 60));
+    res.json({ data: { buckets }, meta: { status: "done", elapsed: Date.now() - started } });
   }),
 );
 
@@ -473,11 +429,6 @@ router.get(
     });
   }),
 );
-function spanWhere(orgId: number, query: string, from: number, to: number) {
-  const b = new SqlBuilder([orgId, from * 1000, to * 1000]);
-  const where = `org_id=$1 AND start_ms >= $2 AND start_ms < $3 AND ${compileSearch(query || "*", spanResolver, b, "resource")}`;
-  return { where, params: b.params };
-}
 router.post(
   "/ui/apm/spans",
   h(async (req, res) => {

@@ -1,4 +1,5 @@
 // Search syntax -> SQL WHERE fragment (used by Log Explorer, Trace Explorer, log monitors)
+import { HttpError } from "../lib/http";
 
 export type FieldResolver = (
   key: string,
@@ -226,3 +227,50 @@ export const spanResolver: FieldResolver = (key, isAttr, b) => {
   const k = `${b.p(key)}::text`;
   return { kind: "json", sql: `COALESCE(meta ->> ${k}, metrics ->> ${k})`, numSql: safeNumber(`COALESCE(metrics ->> ${k}, meta ->> ${k})`) };
 };
+
+/** Where-clause for logs in [from, to) seconds. */
+export function logWhere(orgId: number, query: string, from: number, to: number) {
+  const b = new SqlBuilder([orgId, from * 1000, to * 1000]);
+  const where = `org_id=$1 AND ts >= $2 AND ts < $3 AND ${compileSearch(query || "*", logResolver, b, "message")}`;
+  return { where, params: b.params, b };
+}
+/** Where-clause for spans in [from, to) seconds. */
+export function spanWhere(orgId: number, query: string, from: number, to: number) {
+  const b = new SqlBuilder([orgId, from * 1000, to * 1000]);
+  const where = `org_id=$1 AND start_ms >= $2 AND start_ms < $3 AND ${compileSearch(query || "*", spanResolver, b, "resource")}`;
+  return { where, params: b.params, b };
+}
+
+const LOG_COLUMNS = ["status", "service", "host", "source"];
+const likeEsc = (s: string) => s.replace(/[\\%_]/g, (m) => "\\" + m);
+/** SQL for a log facet (column, @attribute or tag key); keys are bound as parameters. */
+export function logFacetSql(f: string, b: SqlBuilder): string {
+  if (LOG_COLUMNS.includes(f)) return f;
+  if (f.startsWith("@")) return logAttrSql(f.slice(1), b);
+  return `(select substr(t, ${b.p(f.length + 2)}::int) from unnest(tags) t where t like ${b.p(likeEsc(f) + ":%")} limit 1)`;
+}
+/** A log attribute as text: a nested path (a.b.c) or a flat dotted key ("http.status_code"), as search resolves it. */
+function logAttrSql(key: string, b: SqlBuilder): string {
+  return `COALESCE(${jsonPath("attributes", key, b)}, attributes ->> ${b.p(key)}::text)`;
+}
+/** A numeric log attribute (non-numeric values become NULL instead of failing the query). */
+export function logNumberSql(metric: string, b: SqlBuilder): string {
+  return safeNumber(logAttrSql(metric.replace(/^@/, ""), b));
+}
+
+/** SQL for a span facet (service, resource_name, status, @duration, @attribute, other tags), as search resolves it. */
+export function spanFacetSql(f: string, b: SqlBuilder): string {
+  if (f === "status") return "(CASE WHEN error=1 THEN 'error' ELSE 'ok' END)";
+  return spanField(f, b).sql;
+}
+/** A numeric span field: @duration in nanoseconds, or a numeric attribute (other values become NULL). */
+export function spanNumberSql(metric: string, b: SqlBuilder): string {
+  const f = spanField(metric, b);
+  return f.numSql ?? safeNumber(f.sql);
+}
+function spanField(f: string, b: SqlBuilder) {
+  const isAttr = f.startsWith("@");
+  const field = spanResolver(isAttr ? f.slice(1) : f, isAttr, b);
+  if (!field) throw new HttpError(400, `Unknown span facet: ${f}`);
+  return field;
+}
