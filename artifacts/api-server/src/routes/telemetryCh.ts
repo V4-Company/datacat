@@ -2,8 +2,9 @@
 import { serviceSummary, serviceTimeseries, serviceResources, serviceOperations, apmEnvs } from "../query/apmStats";
 import { chQuery, ChParams } from "../lib/ch";
 import { hostMetricsCh } from "../query/metricsCh";
-import { logWhereCh, spanWhereCh } from "../query/searchCh";
-import { v2Search, v2Page, parseAggregate, toBuckets, limitBuckets, PERCENTILE, type AggregateRequest, aggregatePasses, mergeBuckets } from "../query/v2";
+import { logWhereCh, spanWhereCh, logFacetCh } from "../query/searchCh";
+import { v2Search, v2Page, parseAggregate } from "../query/v2";
+import { aggregateEvents } from "../query/events";
 import { filterHosts } from "../query/hosts";
 import { spanV2 } from "./telemetry";
 import { correlate } from "../query/correlate";
@@ -37,8 +38,8 @@ router.post(
   "/ui/metrics/query",
   h(async (req, res) => {
     const { from, to } = range(req);
-    const { queries, formulas, vars, interval } = req.body ?? {};
-    const r = await runQueries(req.orgId!, { queries: queries ?? [], formulas, from, to, vars, interval });
+    const { queries, formulas, vars, interval, response_format } = req.body ?? {};
+    const r = await runQueries(req.orgId!, { queries: queries ?? [], formulas, from, to, vars, interval, response_format });
     res.json({ ...r, from, to });
   }),
 );
@@ -258,13 +259,6 @@ const logOut = (r: any) => ({
   trace_id: r.trace_id || null,
 });
 const LOG_COLS = "id, ts, status, service, host, source, message, tags, attributes, trace_id";
-/** SQL for a log facet (column, @attribute or tag key); keys are bound as parameters. */
-const facetExpr = (f: string, b: ChParams) => {
-  if (["status", "service", "host", "source"].includes(f)) return f;
-  if (f.startsWith("@")) return `attrs[${b.p(f.slice(1))}]`;
-  const prefix = b.p(f + ":");
-  return `substring(arrayFirst(t -> startsWith(t, ${prefix}), tags), length(${prefix}) + 1)`;
-};
 // ---------- Logs ----------
 function logWhere(orgId: number, query: string, from: number, to: number) {
   const { where, b } = logWhereCh(orgId, query, from, to);
@@ -320,7 +314,7 @@ router.post(
     for (const f of facets as string[]) {
       const fb = new ChParams(params);
       const rows = await chQuery(
-        `SELECT ${facetExpr(String(f), fb)} AS v, count() AS c FROM (SELECT status, service, host, source, tags${needAttrs ? ", attrs" : ""} FROM logs WHERE ${where} ORDER BY ts DESC LIMIT ${FACET_SAMPLE}) GROUP BY v ORDER BY c DESC LIMIT 25`,
+        `SELECT ${logFacetCh(String(f), fb)} AS v, count() AS c FROM (SELECT status, service, host, source, tags${needAttrs ? ", attrs" : ""} FROM logs WHERE ${where} ORDER BY ts DESC LIMIT ${FACET_SAMPLE}) GROUP BY v ORDER BY c DESC LIMIT 25`,
         fb.params,
       );
       out[f] = rows.filter((r) => r.v !== null && r.v !== "").map((r) => ({ value: String(r.v), count: Number(r.c) }));
@@ -335,7 +329,7 @@ router.post(
     const { query = "*", groupBy = "", measure = "count", type = "timeseries" } = req.body ?? {};
     const { where, b } = logWhere(req.orgId!, query, from, to);
     const params = b.params;
-    const g = !groupBy ? "'*'" : facetExpr(String(groupBy), b);
+    const g = !groupBy ? "'*'" : logFacetCh(String(groupBy), b);
     const m = measure === "count" ? "toFloat64(count())" : `avg(toFloat64OrNull(attrs[${b.p(String(measure).replace(/^@/, ""))}]))`;
     if (type === "timeseries") {
       const interval = pickInterval(from, to, 120);
@@ -387,34 +381,12 @@ router.post("/v2/logs/events/search", logsSearchV2);
 router.get("/v2/logs/events", logsSearchV2);
 
 // v2 log analytics: group and count (POST /api/v2/logs/analytics/aggregate)
-function aggregateComputeSql(c: AggregateRequest["computes"][number], b: ChParams): string {
-  if (c.aggregation === "count") return "toFloat64(count())";
-  const metric = c.metric!;
-  if (c.aggregation === "cardinality") return `toFloat64(uniqExact(${facetExpr(metric, b)}))`;
-  const x = `toFloat64OrNull(attrs[${b.p(metric.replace(/^@/, ""))}])`;
-  if (c.aggregation in PERCENTILE) return `quantileExactInclusive(${PERCENTILE[c.aggregation]})(${x})`;
-  return `${c.aggregation}(${x})`;
-}
 router.post(
   "/v2/logs/analytics/aggregate",
   h(async (req, res) => {
     const started = Date.now();
-    const a = parseAggregate(req.body);
-    const parts = [];
-    for (const pass of aggregatePasses(a, (f, t) => pickInterval(f, t, 60))) {
-      const { where, b } = logWhere(req.orgId!, a.query, a.from, a.to);
-      const groups = a.groupBy.map((g, i) => `${facetExpr(g.facet, b)} AS g${i}`);
-      const computes = pass.computes.map((c) => `${aggregateComputeSql(c, b)} AS ${c.name}`);
-      const ts = pass.interval !== null;
-      const sel = [...groups, ...(ts ? [`intDiv(ts, ${pass.interval! * 1000}) * ${pass.interval} AS t`] : []), ...computes];
-      const by = [...a.groupBy.map((_, i) => `g${i}`), ...(ts ? ["t"] : [])];
-      const rows = await chQuery(
-        `SELECT ${sel.join(", ")} FROM logs WHERE ${where} ${by.length ? `GROUP BY ${by.join(", ")}` : ""} ${ts ? "ORDER BY t" : ""} LIMIT 100000`,
-        b.params,
-      );
-      parts.push(toBuckets({ ...a, computes: pass.computes }, rows));
-    }
-    res.json({ data: { buckets: limitBuckets(a, mergeBuckets(parts)) }, meta: { status: "done", elapsed: Date.now() - started } });
+    const buckets = await aggregateEvents(req.orgId!, "logs", parseAggregate(req.body), (f, t) => pickInterval(f, t, 60));
+    res.json({ data: { buckets }, meta: { status: "done", elapsed: Date.now() - started } });
   }),
 );
 

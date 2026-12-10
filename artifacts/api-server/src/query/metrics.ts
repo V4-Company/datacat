@@ -2,6 +2,7 @@ import { pool } from "@workspace/db";
 import { useClickHouse } from "../lib/storage";
 import { seriesCh, aggregateCh, aggregateDistributionCh, listMetricsCh, metricTagsCh } from "./metricsCh";
 import { HttpError } from "../lib/http";
+import { isEventQuery, runEventQuery, type EventQuery } from "./events";
 
 // ---------------- Types ----------------
 export interface Series {
@@ -300,6 +301,11 @@ export function pickInterval(from: number, to: number, target = 180): number {
   return 86400;
 }
 
+/** The value of a template variable ($name or $name.value): "prd" for env = "env:prd", "*" (no filter) when unset. */
+export function templateValue(name: string, vars: Record<string, string>): string {
+  return vars[`${name}.value`] ?? (vars[name]?.includes(":") ? vars[name].split(":").slice(1).join(":") : vars[name]) ?? "*";
+}
+
 function tagValue(tags: string[], key: string): string {
   const p = key + ":";
   const t = tags.find((t) => t.startsWith(p));
@@ -320,10 +326,7 @@ export async function runMetricQuery(
     const sub = (n: FilterNode | null): FilterNode | null => {
       if (!n) return n;
       if (n.t === "term") {
-        const v = n.value.replace(
-          /^\$([A-Za-z0-9_]+)(\.value)?$/,
-          (_m, name) => vars[`${name}.value`] ?? (vars[name]?.includes(":") ? vars[name].split(":").slice(1).join(":") : vars[name]) ?? "*",
-        );
+        const v = n.value.replace(/^\$([A-Za-z0-9_]+)(\.value)?$/, (_m, name) => templateValue(name, vars));
         const k = n.key.replace(/^\$([A-Za-z0-9_]+)$/, (_m, name) => vars[name] ?? "*");
         if (k.includes(":")) {
           const i = k.indexOf(":");
@@ -452,7 +455,7 @@ function spaceAggregate(agg: string, vs: number[]): number {
   }
 }
 
-function fillSeries(set: SeriesSet, mode: string, from: number, to: number, interval: number) {
+export function fillSeries(set: SeriesSet, mode: string, from: number, to: number, interval: number) {
   if (mode === "null" || !(interval > 0)) return;
   for (const s of set) {
     let last: number | undefined;
@@ -799,13 +802,22 @@ export function reduce(vs: number[], agg: string): number {
   }
 }
 
+export interface MetricRequestQuery {
+  name: string;
+  query: string;
+  data_source?: string;
+  aggregator?: string;
+}
+
 export interface QueryRequest {
-  queries: { name: string; query: string; data_source?: string; aggregator?: string }[];
+  queries: (MetricRequestQuery | EventQuery)[];
   formulas?: { formula: string; alias?: string }[];
   from: number; // seconds
   to: number;
   interval?: number;
   vars?: Record<string, string>;
+  /** "scalar": each event (logs/spans) query is one value per group over the whole window instead of time buckets */
+  response_format?: "scalar" | "timeseries";
 }
 
 export interface QueryResultSeries {
@@ -835,6 +847,10 @@ export async function runQueries(orgId: number, req: QueryRequest): Promise<{ se
   const exprs: Record<string, string> = {};
   const raws: Record<string, string> = {};
   for (const q of req.queries) {
+    if (isEventQuery(q)) {
+      env[q.name] = await runEventQuery(orgId, q, req.from, req.to, interval, req.vars ?? {}, req.response_format === "scalar");
+      continue;
+    }
     if (!q.query?.trim()) continue;
     const { formula, queries } = extractInlineQueries(q.query.trim(), `__q_${q.name.replace(/\W/g, "")}_`);
     for (const [n, raw] of Object.entries(queries)) {
@@ -852,7 +868,9 @@ export async function runQueries(orgId: number, req: QueryRequest): Promise<{ se
       if (env[n].some((s) => (s.interval ?? interval) < widest))
         env[n] = await runMetricQuery(orgId, parseMetricQuery(raw), req.from, req.to, widest, req.vars);
   for (const [name, f] of Object.entries(exprs)) env[name] = /^__q\w+$/.test(f.trim()) && env[f.trim()] ? env[f.trim()] : evalFormula(f, env, interval);
-  const formulas = req.formulas?.length ? req.formulas : req.queries.filter((q) => q.query?.trim()).map((q) => ({ formula: q.name, alias: undefined }));
+  const formulas = req.formulas?.length
+    ? req.formulas
+    : req.queries.filter((q) => isEventQuery(q) || q.query?.trim()).map((q) => ({ formula: q.name, alias: undefined }));
   // The reported interval is the widest bucket actually used (a .rollup(…, N) can widen it past the default).
   let effective = interval;
   for (const set of Object.values(env)) for (const s of set) if (s.interval && s.interval > effective) effective = s.interval;

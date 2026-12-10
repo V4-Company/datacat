@@ -35,7 +35,9 @@ function useWidgetData(def: any, vars: Record<string, string>, scalar: boolean) 
       for (const r of reqs) {
         const queries = r.queries ?? (r.q ? [{ name: "a", query: r.q }] : []);
         const formulas = r.formulas;
-        const res = await api<{ series: any[] }>("/ui/metrics/query", { body: { queries, formulas, from, to, vars: expandVars(vars) } });
+        const res = await api<{ series: any[] }>("/ui/metrics/query", {
+          body: { queries, formulas, from, to, vars: expandVars(vars), response_format: r.response_format },
+        });
         out.push({ series: res.series, display: r.display_type ?? "line", aggregator: r.queries?.[0]?.aggregator ?? r.aggregator });
       }
       return out;
